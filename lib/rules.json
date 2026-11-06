@@ -1,0 +1,29 @@
+{
+  "accountCurrency": "ZAR",
+  "intermarket": [
+    "Oil up -> inflation fear -> rate-hike bets -> yields up -> USD up -> gold and US30 down",
+    "DXY up and US10Y up together = pressure on gold and indices",
+    "Risk-off (war, shock): gold up, US30 down, oil up if supply threatened",
+    "Falling yields with weak USD = supportive for gold and US30"
+  ],
+  "method": [
+    "Use only the confirmed levels supplied. Never invent prices.",
+    "Higher timeframe sets bias; lower timeframe sets the trigger.",
+    "Every setup needs zone, trigger, stop, at least one target.",
+    "Say 'no trade' if charts and news conflict."
+  ],
+  "instruments": {
+    "US30": {
+      "valuePerPointPerLot": 10,
+      "note": "Exness US30_x10m: contract 10. Verified."
+    },
+    "XAUUSD": {
+      "valuePerPointPerLot": 100,
+      "note": "Exness XAUUSDm: contract 100 XAU. Verified."
+    },
+    "BRENT": {
+      "valuePerPointPerLot": 1000,
+      "note": "Exness UKOILm: contract 1000 bbl. Verified."
+    }
+  }
+}
