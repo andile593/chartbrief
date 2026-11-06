@@ -40,6 +40,11 @@ Allowed values (use EXACTLY these words):
       text: `Time (SAST): ${nowSAST().toISO()}\nCONFIRMED CHARTS:\n${JSON.stringify(charts)}\n\nHEADLINES:\n${headlines}`,
     }]);
     const brief = Brief.parse(raw);
+    // Only show a bias for instruments you actually uploaded charts for
+    const charted = new Set(Object.keys(charts).map((k: string) => k.split("_")[0]));
+    brief.bias.perInstrument = Object.fromEntries(
+      Object.entries(brief.bias.perInstrument).filter(([k]) => charted.has(k))
+    );
 
     const sized = brief.setups.map(s => {
       // 1. Declare everything first
