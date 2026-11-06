@@ -68,13 +68,39 @@ export default function Home() {
   }
 
   async function extract() {
-    setBusy("Reading charts..."); setError(""); setResult(null);
-    try {
-      const fd = new FormData();
-      Object.entries(files).forEach(([k, f]) => fd.append(k, f));
-      const res = await fetch("/api/extract", { method: "POST", body: fd });
-      setCharts(await res.json());
-    } catch (e) { setError(String(e)); }
+    setBusy("Reading charts..."); setError(""); setResult(null); setCharts({});
+    const entries = Object.entries(files);
+    const queue = [...entries];
+    let done = 0;
+
+    async function worker() {
+      while (queue.length) {
+        const [slot, file] = queue.shift()!;
+        let out: any;
+        try {
+          const fd = new FormData();
+          fd.append(slot, file);
+          const res = await fetch("/api/extract", { method: "POST", body: fd });
+          const text = await res.text();
+          try {
+            out = JSON.parse(text)[slot] ?? { error: "No result returned." };
+          } catch {
+            out = {
+              error: /timed out|timeout/i.test(text) || res.status === 504
+                ? "Timed out: Google was slow. Click Read charts again."
+                : `Server error (${res.status}).`,
+            };
+          }
+        } catch (e) {
+          out = { error: String(e) };
+        }
+        setCharts(p => ({ ...p, [slot]: out }));
+        done++;
+        setBusy(`Reading charts... ${done} of ${entries.length}`);
+      }
+    }
+
+    await Promise.all([worker(), worker(), worker()]); // 3 at a time
     setBusy("");
   }
 
@@ -133,8 +159,8 @@ export default function Home() {
                     <label
                       key={key}
                       className={`flex min-h-12 cursor-pointer flex-col items-center justify-center rounded-lg border px-1 py-2 text-center text-xs sm:text-sm ${has
-                          ? "border-green-500 bg-green-500/15 text-green-500"
-                          : "border-dashed border-neutral-500/50 hover:bg-neutral-500/10"
+                        ? "border-green-500 bg-green-500/15 text-green-500"
+                        : "border-dashed border-neutral-500/50 hover:bg-neutral-500/10"
                         }`}
                     >
                       <span className="font-semibold">{t}</span>

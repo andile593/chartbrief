@@ -13,7 +13,7 @@ async function attempt(model: string, system: string, parts: Part[]) {
   return fetch(`${BASE}/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(25000),
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts }],
@@ -30,10 +30,12 @@ async function attempt(model: string, system: string, parts: Part[]) {
 }
 
 export async function callJSON(system: string, parts: Part[]): Promise<unknown> {
+  const started = Date.now();
   let lastErr = "";
 
   for (const model of MODELS) {
     for (let i = 0; i < 2; i++) {
+      if (Date.now() - started > 40000) throw new Error(lastErr || "Out of time budget");
       let res: Response;
       try {
         res = await attempt(model, system, parts);
