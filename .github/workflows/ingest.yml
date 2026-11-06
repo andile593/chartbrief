@@ -1,15 +1,20 @@
 name: ingest-news
 on:
-  schedule: [{ cron: "*/30 * * * *" }]
+  schedule:
+    - cron: "0 * * * *"   # every hour, UTC
   workflow_dispatch:
+
 jobs:
   ingest:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - run: npm install
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
       - run: npm run ingest
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}

@@ -14,7 +14,12 @@ export async function POST(req: NextRequest) {
     const { charts, account } = await req.json(); // charts = CONFIRMED levels
     await client.connect();
     const db = client.db("chartbrief");
-    const news = await db.collection("news").find().sort({ score: -1 }).limit(15).toArray();
+    const news = await db
+      .collection("news")
+      .find({ published: { $gte: new Date(Date.now() - 36 * 3600 * 1000) } })
+      .sort({ score: -1 })
+      .limit(15)
+      .toArray();
     const headlines = news.map(n => `- [${n.tags.join(",")}] ${n.title} (${n.source})`).join("\n");
 
     const system = `You are a macro/technical analyst. Return ONLY JSON matching this shape:
