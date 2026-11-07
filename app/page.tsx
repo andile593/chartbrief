@@ -1,9 +1,10 @@
 "use client";
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { analyseStructure, playbook, parseSwings, parseZones, swingsToText, zonesToText, Labeled, BreakMode } from "@/lib/structure";
 
+const TFS = ["1D", "4H", "1H", "30M", "15M"];
 const SLOTS = ["DXY", "US10Y", "BRENT", "XAUUSD", "US30"];
-const TFS = ["1D", "4H", "1H"];
 
 // Shrink images in the browser before upload
 async function compress(file: File, maxW = 1280): Promise<File> {
@@ -45,10 +46,13 @@ const INSTR: [string, RegExp][] = [
   ["BRENT", /brent|ukoil|oil/i],
   ["DXY", /dxy|dollar\s*index|usdx/i],
 ];
+
 const TF_RE: [string, RegExp][] = [
   ["1D", /(^|[^a-z0-9])(1d|d1|daily|1day)([^a-z0-9]|$)/i],
   ["4H", /(^|[^a-z0-9])(4h|h4)([^a-z0-9]|$)/i],
   ["1H", /(^|[^a-z0-9])(1h|h1)([^a-z0-9]|$)/i],
+  ["30M", /(^|[^a-z0-9])(30m|m30|30min)([^a-z0-9]|$)/i],
+  ["15M", /(^|[^a-z0-9])(15m|m15|15min)([^a-z0-9]|$)/i],
 ];
 
 function parseName(name: string) {
@@ -56,9 +60,12 @@ function parseName(name: string) {
   const instr = INSTR.find(([, re]) => re.test(base))?.[0] ?? "";
   let tf = TF_RE.find(([, re]) => re.test(base))?.[0] ?? "";
   if (!tf) {
-    // TradingView style: "TVC_DXY, 240_ab12c.png"
-    const m = base.match(/,\s*(240|60|1d|d)(?=[_\s.]|$)/i);
-    if (m) tf = m[1] === "240" ? "4H" : m[1] === "60" ? "1H" : "1D";
+    // TradingView style: "TVC_DXY, 240_ab12c.png" (240 = 4H, 60 = 1H, 30 = 30M, 15 = 15M)
+    const m = base.match(/,\s*(240|60|30|15|1d|d)(?=[_\s.]|$)/i);
+    if (m) {
+      const v = m[1].toLowerCase();
+      tf = v === "240" ? "4H" : v === "60" ? "1H" : v === "30" ? "30M" : v === "15" ? "15M" : "1D";
+    }
   }
   return { instr, tf };
 }
@@ -73,6 +80,8 @@ function labelMismatch(slot: string, c: any): string | null {
   if (/^(1d|d|d1|1day|daily)$/.test(tfr)) tfRead = "1D";
   else if (/^(4h|h4|240|240m)$/.test(tfr)) tfRead = "4H";
   else if (/^(1h|h1|60|60m)$/.test(tfr)) tfRead = "1H";
+  else if (/^(30m|m30|30|30min)$/.test(tfr)) tfRead = "30M";
+  else if (/^(15m|m15|15|15min)$/.test(tfr)) tfRead = "15M";
 
   const msgs: string[] = [];
   if (tfRead && tfRead !== tf) msgs.push(`the chart header looks like ${tfRead}, but it is filed as ${tf}`);
@@ -80,6 +89,123 @@ function labelMismatch(slot: string, c: any): string | null {
   if (found && found !== inst) msgs.push(`the chart looks like ${found}, but it is filed as ${inst}`);
   return msgs.length ? `Check the label: ${msgs.join("; ")}.` : null;
 }
+
+// The structure engine decides the trend, so the AI's own guess can never disagree with your swings
+function withEngine(c: any) {
+  if (!c || c.error || c.loading) return c;
+  if ((c.swings ?? []).length < 3) return c;
+  const s = analyseStructure(c.swings, typeof c.lastPrice === "number" ? c.lastPrice : null);
+  return { ...c, trend: s.trend };
+}
+
+function liveBreak(c: any) {
+  if ((c?.swings ?? []).length < 3) return null;
+  const s = analyseStructure(c.swings, typeof c.lastPrice === "number" ? c.lastPrice : null, { mode: "wick" });
+  return s.events.find(e => e.live) ?? null;
+}
+
+function Chip({ l }: { l: Labeled }) {
+  const cls = l.label === "HH" || l.label === "HL" ? "bg-green-500/15 text-green-500"
+    : l.label === "LH" || l.label === "LL" ? "bg-red-500/15 text-red-500"
+      : "bg-neutral-500/20 opacity-80";
+  return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>{l.label} {l.price}</span>;
+}
+
+function StructureReadout({ c, mode }: { c: any; mode: BreakMode }) {
+  if ((c.swings ?? []).length < 3)
+    return <p className="text-xs text-amber-500">Add at least 3 swings so the structure can be read.</p>;
+  const s = analyseStructure(c.swings, typeof c.lastPrice === "number" ? c.lastPrice : null,
+    { mode, closedBeyond: !!c.confirmedBreak });
+
+  const cls = s.trend === "up" ? biasStyle.bullish : s.trend === "down" ? biasStyle.bearish : biasStyle.neutral;
+  return (
+    <div className="space-y-2 rounded-lg bg-neutral-500/10 p-3 text-xs">
+      <span className={`inline-block rounded-full px-2.5 py-1 font-semibold ${cls}`}>
+        {s.trend === "up" ? "Bullish (HH/HL)" : s.trend === "down" ? "Bearish (LH/LL)" : "Unclear"}
+      </span>
+      <div className="flex flex-wrap gap-1.5">{s.labeled.map((l, i) => <Chip key={i} l={l} />)}</div>
+      {s.events.slice(0, 2).map((e, i) => (
+        <p key={i} className={e.live ? (e.confirmed ? "font-medium" : "text-amber-500") : "opacity-80"}>
+          {e.live ? "Now: " : "Last: "}{e.note}
+        </p>
+      ))}
+      {s.invalidation !== undefined && (
+        <p className="opacity-80">Bias flips on a break of {s.invalidation}. The trend extends on a break of {s.continuation}.</p>
+      )}
+      {s.nearSwing && <p className="opacity-80">Price is sitting on an earlier swing ({s.nearSwing.label} {s.nearSwing.price}).</p>}
+    </div>
+  );
+}
+
+const statusIcon: Record<string, string> = { pass: "✓", fail: "✗", wait: "…", missing: "–" };
+const statusCls: Record<string, string> = {
+  pass: "text-green-500", fail: "text-red-500", wait: "text-amber-500", missing: "opacity-60",
+};
+
+const phaseLabel: Record<string, string> = {
+  pullback_due: "Pullback due",
+  pullback: "Pullback underway",
+  at_zone: "At the zone",
+  resuming: "Trend resuming",
+  no_setup: "No setup",
+  flipped: "Bias flipped",
+  no_bias: "No bias yet",
+};
+
+function TopDown({ inst, charts, mode }: { inst: string; charts: Record<string, any>; mode: BreakMode }) {
+  const pb = playbook(inst, charts, mode);
+  const pill = pb.bias === "bullish" ? biasStyle.bullish : pb.bias === "bearish" ? biasStyle.bearish : biasStyle.neutral;
+  return (
+    <div className={`${card} space-y-3`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">{inst} playbook</h3>
+        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${pill}`}>
+          {pb.bias ? `${pb.bias}${pb.confidence ? ` · ${pb.confidence} confidence` : ""}` : "no clear bias"}
+        </span>
+      </div>
+
+      <div className="rounded-lg bg-neutral-500/10 p-3 text-sm">
+        <p className="font-semibold">{phaseLabel[pb.phase]}</p>
+        <p className="opacity-80">{pb.phaseText}</p>
+      </div>
+
+      {pb.candidates.map(c => (
+        <div key={c.id} className="space-y-1 rounded-lg border border-neutral-500/40 p-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase ${c.direction === "long" ? "bg-green-500/15 text-green-500" : "bg-red-500/15 text-red-500"}`}>
+              {c.direction}
+            </span>
+            <span className="rounded-full bg-neutral-500/20 px-2.5 py-0.5 text-xs">
+              {c.kind === "counter-trend" ? "Counter-trend" : "Trend continuation"} · {c.confidence} confidence
+            </span>
+          </div>
+          <p>Entry {c.entry} · Stop {c.stop} · Targets {c.targets.join(", ")} · R:R {c.rr}</p>
+          <p className="opacity-80">{c.trigger}</p>
+        </div>
+      ))}
+
+      {pb.watch.length > 0 && (
+        <ul className="ml-5 list-disc space-y-1 text-sm opacity-80">
+          {pb.watch.map((w, i) => <li key={i}>{w}</li>)}
+        </ul>
+      )}
+
+      <details className="text-sm">
+        <summary className="cursor-pointer font-medium">Top-down checks</summary>
+        <ul className="mt-2 space-y-1">
+          {pb.checks.map((c, i) => (
+            <li key={i} className="flex gap-2">
+              <span className={`w-4 shrink-0 font-bold ${statusCls[c.status]}`}>{statusIcon[c.status]}</span>
+              <span><span className="font-medium">{c.label}:</span> <span className="opacity-80">{c.text}</span></span>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <p className="text-xs opacity-60">Levels come from your confirmed swings and zones. News and the calendar are added when you press Analyse.</p>
+    </div>
+  );
+}
+
 
 function friendly(msg: string) {
   if (/daily limit/i.test(msg))
@@ -110,6 +236,15 @@ export default function Home() {
   const [checks, setChecks] = useState<any[]>([]);
   const [loose, setLoose] = useState<{ id: string; file: File; preview: string; instr: string; tf: string }[]>([]);
   const [drag, setDrag] = useState(false);
+  const [breakMode, setBreakMode] = useState<BreakMode>("close");
+
+
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem("breakMode");
+      if (v === "wick" || v === "close") setBreakMode(v);
+    } catch { }
+  }, []);
 
   // Auto-fill the live USD/ZAR rate; you can still edit it
   useEffect(() => {
@@ -185,7 +320,7 @@ export default function Home() {
       let json: any = null;
       try { json = JSON.parse(text); } catch { }
       for (const s of slots) {
-        out[s] = json?.[s] ?? {
+        out[s] = withEngine(json?.[s]) ?? {
           error: res.status === 504 || /timed out|timeout/i.test(text)
             ? "The request timed out."
             : `Server error (${res.status}). ${text.slice(0, 120)}`,
@@ -249,7 +384,12 @@ export default function Home() {
   }
 
   function edit(slot: string, field: string, value: any) {
-    setCharts(p => ({ ...p, [slot]: { ...p[slot], [field]: value } }));
+    setCharts(p => {
+      const next = { ...p[slot], [field]: value };
+      // a new price or new swings means any earlier "candle closed" tick no longer applies
+      if (field === "lastPrice" || field === "swings") next.confirmedBreak = false;
+      return { ...p, [slot]: withEngine(next) };
+    });
   }
 
   async function analyze() {
@@ -259,7 +399,7 @@ export default function Home() {
       const res = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ charts: clean, account }),
+        body: JSON.stringify({ charts: clean, account, mode: breakMode }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -342,7 +482,7 @@ export default function Home() {
           {SLOTS.map(s => (
             <div key={s} className="grid gap-2 sm:grid-cols-[96px_1fr] sm:items-center">
               <div className="text-sm font-semibold">{s}</div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
                 {TFS.map(t => {
                   const key = `${s}_${t}`;
                   const has = !!files[key];
@@ -410,6 +550,29 @@ export default function Home() {
             </button>
           )}
 
+          <div className={`${card} flex flex-wrap items-center justify-between gap-3`}>
+            <div className="min-w-0 flex-1 basis-56">
+              <p className="text-sm font-semibold">A break counts when…</p>
+              <p className="text-xs opacity-70">
+                {breakMode === "close"
+                  ? "a candle closes beyond the level. A wick that closes back inside is treated as a sweep."
+                  : "price trades beyond the level, even by a wick."}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-neutral-500/40 p-1 text-sm">
+              {(["close", "wick"] as const).map(m => (
+                <button key={m} type="button"
+                  onClick={() => { setBreakMode(m); try { localStorage.setItem("breakMode", m); } catch { } }}
+                  className={`min-h-11 rounded-md px-4 font-medium ${breakMode === m ? "bg-blue-600 text-white" : ""}`}>
+                  {m === "close" ? "Candle close" : "Wick"}
+                </button>
+              ))}
+            </div>
+          </div>
+          {["XAUUSD", "US30", "BRENT"]
+            .filter(i => TFS.some(t => { const c = charts[`${i}_${t}`]; return c && !c.error && !c.loading; }))
+            .map(i => <TopDown key={i} inst={i} charts={charts} mode={breakMode} />)}
+
           <div className="grid gap-3 lg:grid-cols-2">
             {Object.entries(charts).map(([slot, c]: any) => (
               <div key={slot} className={card}>
@@ -447,37 +610,34 @@ export default function Home() {
                         className="max-h-44 w-full rounded-lg border border-neutral-500/30 object-contain" />
                     )}
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <label>
+                      <label className="sm:col-span-2">
                         <span className={lbl}>Last price</span>
                         <input className={input} type="number" step="any" inputMode="decimal"
                           value={c.lastPrice ?? ""}
                           onChange={e => edit(slot, "lastPrice", parseFloat(e.target.value))} />
                       </label>
-                      <label>
-                        <span className={lbl}>Trend</span>
-                        <select className={input} value={c.trend}
-                          onChange={e => edit(slot, "trend", e.target.value)}>
-                          {["up", "down", "range", "unclear"].map(o => <option key={o}>{o}</option>)}
-                        </select>
+                      <label className="sm:col-span-2">
+                        <span className={lbl}>Swings, oldest to newest (H = high, L = low)</span>
+                        <input className={input} defaultValue={swingsToText(c.swings ?? [])}
+                          placeholder="H4695 L4281 H4510 ..."
+                          onBlur={e => edit(slot, "swings", parseSwings(e.target.value))} />
                       </label>
-                      <label>
-                        <span className={lbl}>Supports</span>
-                        <input className={input} defaultValue={(c.supports ?? []).join(", ")}
-                          placeholder="e.g. 50800, 51200"
-                          onBlur={e => edit(slot, "supports", nums(e.target.value))} />
+                      <label className="sm:col-span-2">
+                        <span className={lbl}>Zones (FVG or OB)</span>
+                        <input className={input} defaultValue={zonesToText(c.zones ?? [])}
+                          placeholder="FVG 4465-4560; OB 4104-4154"
+                          onBlur={e => edit(slot, "zones", parseZones(e.target.value))} />
                       </label>
-                      <label>
-                        <span className={lbl}>Resistances</span>
-                        <input className={input} defaultValue={(c.resistances ?? []).join(", ")}
-                          placeholder="e.g. 52400, 53800"
-                          onBlur={e => edit(slot, "resistances", nums(e.target.value))} />
-                      </label>
-                      {((c.supports ?? []).length === 0 || (c.resistances ?? []).length === 0) && (
-                        <p className="text-xs text-amber-500">
-                          No {(c.supports ?? []).length === 0 ? "supports" : "resistances"} were read. Add your own levels, or the brief has nothing to work with on that side.
-                        </p>
-                      )}
                     </div>
+                    <StructureReadout c={c} mode={breakMode} />
+                    {breakMode === "close" && liveBreak(c) && (
+                      <label className="flex items-start gap-3 rounded-lg border border-amber-500/40 p-3 text-sm">
+                        <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0"
+                          checked={!!c.confirmedBreak}
+                          onChange={e => edit(slot, "confirmedBreak", e.target.checked)} />
+                        <span>A candle has <b>closed</b> beyond {liveBreak(c)!.level} on this timeframe (I checked the chart)</span>
+                      </label>
+                    )}
                   </div>
                 )}
               </div>
@@ -524,7 +684,6 @@ export default function Home() {
       )}
 
       {/* 4. BRIEF */}
-      {/* 4. BRIEF */}
       {result && (
         <section className="space-y-4">
           <h2 className="text-lg font-semibold">Brief</h2>
@@ -547,6 +706,18 @@ export default function Home() {
               {result.brief.newsDrivers.map((d: string, i: number) => <li key={i}>{d}</li>)}
             </ul>
           </div>
+
+          {result.playbooks?.length > 0 && (
+            <div className={`${card} space-y-2`}>
+              <h3 className="font-semibold">Where each instrument is in the cycle</h3>
+              {result.playbooks.map((p: any) => (
+                <div key={p.instrument} className="text-sm">
+                  <span className="font-semibold">{p.instrument}: {phaseLabel[p.phase]}.</span>{" "}
+                  <span className="opacity-80">{p.phaseText}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {result.calendar && (
             <div className={`${card} space-y-2`}>
@@ -579,6 +750,15 @@ export default function Home() {
             </p>
           )}
 
+          {result.skipped?.length > 0 && (
+            <div className="space-y-1 rounded-lg bg-neutral-500/10 px-4 py-3 text-sm">
+              <p className="font-semibold">Setups the macro review skipped</p>
+              {result.skipped.map((s: any) => (
+                <p key={s.id} className="opacity-80">{s.instrument} {s.direction}: {s.reason}</p>
+              ))}
+            </div>
+          )}
+
 
           <div className="grid gap-4 md:grid-cols-2">
             {result.sized.map((s: any, i: number) => (
@@ -588,6 +768,12 @@ export default function Home() {
                   <span className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${s.direction === "long" ? "bg-green-500/15 text-green-500" : "bg-red-500/15 text-red-500"}`}>
                     {s.direction}
                   </span>
+                  {s.kind && (
+                    <span className="rounded-full bg-neutral-500/20 px-2.5 py-1 text-xs">
+                      {s.kind === "counter-trend" ? "Counter-trend" : "Trend continuation"} · {s.confidence}
+                    </span>
+                  )}
+
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 text-center">

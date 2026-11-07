@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const SLOTS = ["DXY", "US10Y", "BRENT", "XAUUSD", "US30"] as const;
-export const TFS = ["1D", "4H", "1H"] as const;
+export const TFS = ["1D", "4H", "1H", "30M", "15M"] as const;
 
 // ---------- helpers ----------
 // "4,072.59", " 4072.59 ", "$4072.59" or 4072.59 -> number; anything else -> null
@@ -48,6 +48,25 @@ export const ChartExtraction = z.object({
   ),
   confidence: looseEnum(["high", "medium", "low"] as const, "low"),
   notes: z.string().nullish().transform(v => v ?? undefined),
+    swings: z.preprocess(
+    v => Array.isArray(v)
+      ? v.map((x: any) => {
+          const t = String(x?.type ?? "").trim().toUpperCase();
+          return { type: t.startsWith("H") ? "H" : t.startsWith("L") ? "L" : "", price: toNum(x?.price) };
+        }).filter(x => x.type && x.price !== null)
+      : [],
+    z.array(z.object({ type: z.enum(["H", "L"]), price: z.number() }))
+  ),
+  zones: z.preprocess(
+    v => Array.isArray(v)
+      ? v.map((x: any) => ({
+          kind: /fvg|gap/i.test(String(x?.kind ?? x?.label ?? "")) ? "FVG" : "OB",
+          low: toNum(x?.low),
+          high: toNum(x?.high),
+        })).filter(x => x.low !== null && x.high !== null)
+      : [],
+    z.array(z.object({ kind: z.enum(["FVG", "OB"]), low: z.number(), high: z.number() }))
+  ),
 });
 export type ChartExtraction = z.infer<typeof ChartExtraction>;
 
@@ -102,4 +121,26 @@ export const Brief = z.object({
   setups: z.array(Setup).nullish().transform(v => v ?? []),
   noTradeReason: z.string().nullish().transform(v => v || undefined),
 });
+
+
 export type Brief = z.infer<typeof Brief>;
+
+const verdict = z.preprocess(
+  v => (/^\s*(skip|no\b|avoid|pass|do not|don't)/i.test(String(v ?? "")) ? "skip" : "take"),
+  z.enum(["take", "skip"])
+);
+
+export const BriefV2 = z.object({
+  bias: z.object({
+    overall,
+    summary: text,
+    perInstrument: z.record(z.string(), bias).nullish().transform(v => v ?? {}),
+  }),
+  newsDrivers: z.array(z.string()).nullish().transform(v => v ?? []),
+  verdicts: z
+    .array(z.object({ id: z.string(), verdict, reason: text }))
+    .nullish()
+    .transform(v => v ?? []),
+  noTradeReason: z.string().nullish().transform(v => v || undefined),
+});
+export type BriefV2 = z.infer<typeof BriefV2>;

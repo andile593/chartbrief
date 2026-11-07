@@ -6,13 +6,19 @@ export const maxDuration = 60;
 
 const SYSTEM = `You read trading chart screenshots. You receive one or more images, each preceded by its label.
 Return ONLY one JSON object whose keys are EXACTLY the labels given. Each value has this shape:
-{symbol, timeframe, lastPrice, trend: up|down|range|unclear, supports:[], resistances:[],
- drawnZones:[{low,high,label}], confidence: high|medium|low, notes}
-Rules: read prices ONLY from the right-hand price axis or labels visible on the chart.
-If a value is not legible use null or omit it and set confidence to low. Never guess.
+{symbol, timeframe, lastPrice, swings:[{type,price}], zones:[{kind,low,high}], confidence: high|medium|low, notes}
+
+lastPrice: the current price, from the highlighted price label on the right-hand axis.
+swings: the swing highs and swing lows, OLDEST FIRST (left to right on the chart). type is "H" or "L".
+  If the chart marks swings with small "H" and "L" labels and dotted lines, use exactly those marks and read
+  each price from where its dotted line meets the right-hand price axis.
+  Otherwise list the clear pivot highs and lows. Give 6 to 12 swings.
+  They normally alternate high, low, high, low, but two highs in a row is fine when no low was marked between them.
+zones: shaded rectangles. kind is "FVG" for a box labelled FVG, otherwise "OB". Read low and high from the right-hand axis.
+Rules: read prices ONLY from the right-hand price axis. If a value is not legible, leave it out and set confidence to low. Never guess.
 All prices must be JSON numbers with a dot for decimals and NO thousands separators or quotes: 4072.59, not "4,072.59".
-supports, resistances and drawnZones low/high are numbers too. Use empty arrays [] if none are visible.
-Never use null for arrays. Read each image independently.`;
+Use empty arrays [] when nothing is visible. Never use null for arrays. Read each image independently.`;
+
 
 export async function POST(req: NextRequest) {
   const form = await req.formData();

@@ -2,132 +2,164 @@ import { NextRequest, NextResponse } from "next/server";
 import { MongoClient } from "mongodb";
 import rules from "@/lib/rules.json";
 import { callJSON } from "@/lib/llm";
-import { Brief } from "@/lib/schemas";
+import { BriefV2 } from "@/lib/schemas";
 import { sizeTrade } from "@/lib/risk";
 import { nowSAST } from "@/lib/tz";
 import { getCalendar, WINDOW_AFTER_H } from "@/lib/calendar";
 import { crossCheck } from "@/lib/crosscheck";
+import { playbook, topDownFor, BreakMode } from "@/lib/structure";
 
 const client = new MongoClient(process.env.MONGODB_URI!);
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
-    const { charts, account } = await req.json(); // charts = CONFIRMED levels
+    const { charts, account, mode: rawMode } = await req.json();
+    const mode: BreakMode = rawMode === "wick" ? "wick" : "close";
+
     await client.connect();
     const db = client.db("chartbrief");
-    const news = await db
-      .collection("news")
+
+    // News (last 36h, with age so the model can trust the newer headline)
+    const news = await db.collection("news")
       .find({ published: { $gte: new Date(Date.now() - 36 * 3600 * 1000) } })
-      .sort({ score: -1 })
-      .limit(15)
-      .toArray();
-    const headlines = news
-      .map(n => {
-        const ageH = Math.round((Date.now() - new Date(n.published).getTime()) / 36e5);
-        return `- [${n.tags.join(",")}] ${n.title} (${n.source}, ${ageH}h ago)`;
-      })
-      .join("\n");
+      .sort({ score: -1 }).limit(15).toArray();
+    const headlines = news.map(n => {
+      const ageH = Math.round((Date.now() - new Date(n.published).getTime()) / 36e5);
+      return `- [${n.tags.join(",")}] ${n.title} (${n.source}, ${ageH}h ago)`;
+    }).join("\n");
+
+    // Calendar
     const cal = await getCalendar();
     const calText = cal.events.length
       ? cal.events.map(e => `- [${e.impact.toUpperCase()}] ${e.name}, ${e.label} SAST (in ${e.hoursAway}h)`).join("\n")
       : `No major scheduled US releases or FOMC events in the next ${WINDOW_AFTER_H} hours.`;
     const calNote = cal.error ? `\nNOTE: calendar may be incomplete (${cal.error}). Say so in the summary.` : "";
+    const nextHigh = cal.events
+      .filter(e => e.impact === "high" && e.hoursAway >= -1)
+      .sort((a, b) => a.hoursAway - b.hoursAway)[0];
+    const highH = nextHigh ? nextHigh.hoursAway : null;
+
+    // Data checks against official data
     const checks = await crossCheck(charts);
     const checkText = checks.length
       ? checks.map(c => `- [${c.status.toUpperCase()}] ${c.instrument}: ${c.message}`).join("\n")
       : "No independent data checks were possible.";
 
-    const system = `You are a macro/technical analyst. Return ONLY JSON matching this shape:
-{bias:{overall,summary,perInstrument},newsDrivers:[],setups:[{instrument,direction,zone:{low,high},trigger,entry,stop,targets:[],rationale}],noTradeReason?}
-Intermarket rules:\n${rules.intermarket.join("\n")}\nMethod:\n${rules.method.join("\n")}
-Use only the headlines and levels given. Do not do position-size maths.
-Allowed values (use EXACTLY these words):
-- bias.overall: "risk-on" | "risk-off" | "mixed"
-- perInstrument values: "bullish" | "bearish" | "neutral"
-- setups[].direction: "long" | "short"
-- setups[].instrument: "US30" | "XAUUSD" | "BRENT"
-- Entry must be within 1% of the current price, or the trigger must say it is a pending limit order.
-- Use ONE level for the zone, not a range across two levels. Keep the stop just beyond the zone.
-- If fewer than 3 instruments have charts, say the macro view is based on limited data.
-- If there is no good trade, return "setups": [] and fill "noTradeReason".
-- Never use null. Use an empty string "" or an empty array [] when there is nothing to say.
-- Only propose setups for instruments that have their own charts in CONFIRMED CHARTS (XAUUSD, US30 or BRENT). DXY and US10Y are context only, never trade setups.
-- All prices (zone, entry, stop, targets) must be plain JSON numbers with a dot for decimals, no commas or quotes: 4072.5, not "4,072.5".
-- If bias.overall is "mixed", or the instrument's own bias is "neutral", return "setups": [] and explain in noTradeReason. Only propose a setup when the higher-timeframe trend, the DXY and US10Y charts and the news all point the same way.
-- The entry must sit inside the zone, and the trigger must refer to a level that appears in the supports or resistances of CONFIRMED CHARTS.
-- Use ONLY the UPCOMING EVENTS list for scheduled releases. Never invent event dates or times.
-- If a HIGH impact event is less than 4 hours away, return "setups": [] and name the event in noTradeReason.
-- If a HIGH impact event is within 24 hours, mention it in newsDrivers and keep stops wider than the usual news spike.
-- Headlines include their age. If two headlines conflict, trust the newer one and say that the older one may be outdated.
-- DATA CHECKS compare chart readings with official data. If any check is BAD, treat that chart reading as unreliable, return "setups": [], and say which chart must be re-checked in noTradeReason.
-- If a check is WARN, mention it in newsDrivers.`;
+    // Structure, computed by code
+    const has = (i: string) => Object.keys(charts).some(k => k.startsWith(`${i}_`));
+    const tradable = ["XAUUSD", "US30", "BRENT"].filter(has);
+    const books = tradable.map(i => playbook(i, charts, mode, { highImpactSoonH: highH }));
+    const ctx = ["DXY", "US10Y"].filter(has).map(i => {
+      const td = topDownFor(i, charts, mode);
+      return td.bias ? `${i}: ${td.bias} (${td.confidence} confidence, led by ${td.primary})` : `${i}: no clear structure`;
+    }).join("\n") || "No DXY or US10Y charts were read.";
+
+    const bookJson = JSON.stringify(books.map(b => ({
+      instrument: b.instrument, bias: b.bias, confidence: b.confidence,
+      phase: b.phase, phaseText: b.phaseText,
+      zone: b.zone ? { tf: b.zone.tf, kind: b.zone.kind, low: b.zone.low, high: b.zone.high } : null,
+      candidates: b.candidates.map(c => ({
+        id: c.id, kind: c.kind, direction: c.direction, confidence: c.confidence,
+        entry: c.entry, stop: c.stop, targets: c.targets, rr: c.rr, trigger: c.trigger,
+      })),
+      watch: b.watch,
+    })), null, 1);
+
+    const system = `You are a senior macro and technical analyst. Market structure has ALREADY been analysed by code (the PLAYBOOK).
+You never create, change or invent a price level. Return ONLY JSON:
+{bias:{overall,summary,perInstrument},newsDrivers:[],verdicts:[{id,verdict,reason}],noTradeReason}
+Intermarket rules:\n${rules.intermarket.join("\n")}
+The trader's method:
+- Trade with the higher-timeframe structure (1D/4H). Lower highs and lower lows are bearish. Higher highs and higher lows are bullish.
+- After a new low (or high) is made, a pullback to an FVG or OB is due. Trend trades wait for the zone, then look for the trend to continue on the 30M/15M.
+- Counter-trend trades are rare. They only appear in the PLAYBOOK when code found them valid with at least medium confidence.
+Your job:
+1. bias.overall is the macro mood from CONTEXT, headlines and calendar: "risk-on" | "risk-off" | "mixed". perInstrument values: "bullish" | "bearish" | "neutral" for each tradable instrument, matching the PLAYBOOK bias unless the summary explains why not.
+2. summary: 3 to 4 sentences. Say each instrument's phase in plain words, then how DXY, US10Y, the news and the calendar fit.
+3. verdicts: exactly one per candidate id, "take" or "skip", with a short reason. Skip only when macro, news, data checks or the calendar clearly argue against it. Mixed macro alone is a reason to mention, not to skip.
+4. If there are no candidates, verdicts is [] and noTradeReason says what the trader must wait for, using the PLAYBOOK phaseText and watch notes.
+5. If any DATA CHECK is BAD, do not take any trade and name the chart to re-check in noTradeReason.
+6. Use ONLY the UPCOMING EVENTS list for scheduled releases. Never invent dates. If two headlines conflict, trust the newer one.
+7. Never use null. Use "" or [] when empty.
+8. If a DATA CHECK is WARN, do not repeat any claim it contradicts. State the conflict in the summary.`;
 
     const raw = await callJSON(system, [{
-      text: `Time (SAST): ${nowSAST().toISO()}\nUPCOMING EVENTS (SAST):\n${calText}${calNote}\n\nDATA CHECKS:\n${checkText}\n\nCONFIRMED CHARTS:\n${JSON.stringify(charts)}\n\nHEADLINES:\n${headlines}`,
+      text: `Time (SAST): ${nowSAST().toISO()}
+UPCOMING EVENTS (SAST):\n${calText}${calNote}
+
+DATA CHECKS:\n${checkText}
+
+CONTEXT (DXY and US10Y structure):\n${ctx}
+
+PLAYBOOK (computed by code):\n${bookJson}
+
+HEADLINES:\n${headlines}`,
     }]);
-    const brief = Brief.parse(raw);
-    // Only show a bias for instruments you actually uploaded charts for
+
+    const brief = BriefV2.parse(raw);
     const charted = new Set(Object.keys(charts).map((k: string) => k.split("_")[0]));
     brief.bias.perInstrument = Object.fromEntries(
       Object.entries(brief.bias.perInstrument).filter(([k]) => charted.has(k))
     );
 
-    const sized = brief.setups.map(s => {
-      // 1. Declare everything first
+    // Combine code candidates with the AI's verdicts
+    const vmap = new Map(brief.verdicts.map(v => [v.id, v]));
+    const all = books.flatMap(b => b.candidates);
+    const taken = all.filter(c => vmap.get(c.id)?.verdict !== "skip");
+    const skipped = all
+      .filter(c => vmap.get(c.id)?.verdict === "skip")
+      .map(c => ({ id: c.id, instrument: c.instrument, direction: c.direction, reason: vmap.get(c.id)?.reason ?? "" }));
+
+    const soon = cal.events.filter(e => e.impact === "high" && e.hoursAway >= -1 && e.hoursAway <= 24);
+    const sized = taken.map(c => {
       const warnings: string[] = [];
-      const last: number | undefined =
-        charts[`${s.instrument}_4H`]?.lastPrice ??
-        charts[`${s.instrument}_1H`]?.lastPrice ??
-        charts[`${s.instrument}_1D`]?.lastPrice;
-
-      // 2. Entry distance from current price
-      const distancePct = last ? Math.round((Math.abs(s.entry - last) / last) * 10000) / 100 : null;
-      if (distancePct !== null && distancePct > 1)
-        warnings.push(`Entry is ${distancePct}% away from the current price (${last}). This is a pending order and may never trigger.`);
-
-      // 3. Entry must sit inside the zone
-      const lo = Math.min(s.zone.low, s.zone.high);
-      const hi = Math.max(s.zone.low, s.zone.high);
-      const tol = (last ?? s.entry) * 0.0005;
-      if (s.entry < lo - tol || s.entry > hi + tol)
-        warnings.push(`Entry ${s.entry} is outside the zone ${lo}–${hi}. The entry and the trigger do not match.`);
-
-      // 4. Setup must agree with the brief's own bias
-      const ib = (brief.bias.perInstrument as Record<string, string>)?.[s.instrument];
-      if (ib === "neutral" || (ib === "bullish" && s.direction === "short") || (ib === "bearish" && s.direction === "long"))
-        warnings.push(`This is a ${s.direction} setup, but the brief's own bias for ${s.instrument} is ${ib}.`);
-
-      if (brief.bias.overall === "mixed")
-        warnings.push("Macro is mixed. Your rules say stand aside when signals conflict.");
-
-      const soon = cal.events.filter(e => e.impact === "high" && e.hoursAway >= -1 && e.hoursAway <= 24);
       for (const e of soon)
         warnings.push(`High-impact event: ${e.name} at ${e.label} SAST (in ${e.hoursAway}h). Spreads and price can jump.`);
-
-      for (const c of checks.filter(c => c.status === "bad" || c.status === "warn"))
-        warnings.push(`Data check (${c.instrument}): ${c.message}`);
-
+      for (const k of checks.filter(k => k.status === "bad" || k.status === "warn"))
+        warnings.push(`Data check (${k.instrument}): ${k.message}`);
+      if (c.kind === "counter-trend")
+        warnings.push("Counter-trend trade: take profit at the zone and do not hold through it.");
       return {
-        ...s,
-        last,
-        distancePct,
-        warnings,
-        risk: sizeTrade({ ...s, lots: account.lots, balance: account.balance, usdZar: account.usdZar }),
+        instrument: c.instrument, direction: c.direction, kind: c.kind, confidence: c.confidence,
+        zone: { low: c.zone.low, high: c.zone.high }, trigger: c.trigger,
+        entry: c.entry, stop: c.stop, targets: c.targets,
+        rationale: [vmap.get(c.id)?.reason, ...c.reasons].filter(Boolean).join(" "),
+        last: c.entry, distancePct: 0, warnings,
+        risk: sizeTrade({
+          instrument: c.instrument as "US30" | "XAUUSD" | "BRENT",
+          direction: c.direction, entry: c.entry, stop: c.stop, targets: c.targets,
+          lots: account.lots, balance: account.balance, usdZar: account.usdZar,
+        }),
       };
     });
 
-    const entry = { createdAt: new Date(), charts, brief, sized, calendar: cal.events, outcome: null };
+    if (!sized.length) {
+      brief.noTradeReason =
+        brief.noTradeReason ||
+        (books.length
+          ? books.map(b => `${b.instrument}: ${b.phaseText} ${b.watch.join(" ")}`).join(" ")
+          : "No XAUUSD, US30 or BRENT charts were read.");
+    } else {
+      brief.noTradeReason = undefined;
+    }
+
+    const playbooks = books.map(b => ({
+      instrument: b.instrument, bias: b.bias, confidence: b.confidence,
+      phase: b.phase, phaseText: b.phaseText, watch: b.watch,
+    }));
+
+    const entry = { createdAt: new Date(), mode, charts, brief, sized, skipped, playbooks, calendar: cal.events, outcome: null };
     const { insertedId } = await db.collection("journal").insertOne(entry);
-    return NextResponse.json({ id: insertedId, brief, sized, calendar: { ...cal, windowHours: WINDOW_AFTER_H }, disclaimer: "Not financial advice." });
+    return NextResponse.json({
+      id: insertedId, brief, sized, skipped, playbooks,
+      calendar: { ...cal, windowHours: WINDOW_AFTER_H },
+      disclaimer: "Not financial advice.",
+    });
   } catch (e: any) {
     console.error(e);
     return NextResponse.json(
-      {
-        error: e?.issues
-          ? "AI returned an unexpected format: " + JSON.stringify(e.issues[0])
-          : String(e),
-      },
+      { error: e?.issues ? "AI returned an unexpected format: " + JSON.stringify(e.issues[0]) : String(e) },
       { status: 500 }
     );
   }
