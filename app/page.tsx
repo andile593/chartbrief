@@ -37,6 +37,18 @@ const biasStyle: Record<string, string> = {
   neutral: "bg-neutral-500/20 opacity-80",
 };
 
+function friendly(msg: string) {
+  if (/daily limit/i.test(msg))
+    return "Today's free quota is used up. It resets at midnight Pacific (about 10:00 SAST).";
+  if (/per-minute limit/i.test(msg))
+    return "Too many requests this minute. Wait a minute, then retry.";
+  if (/429|quota|RESOURCE_EXHAUSTED/i.test(msg))
+    return "Google's free quota is used up for now.";
+  if (/503|UNAVAILABLE|high demand/i.test(msg)) return "Google's AI is busy right now.";
+  if (/timeout|timed out|aborted/i.test(msg)) return "The request timed out.";
+  return "Could not read this chart.";
+}
+
 function Spinner() {
   return (
     <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
@@ -51,6 +63,7 @@ export default function Home() {
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [checks, setChecks] = useState<any[]>([]);
 
   // Auto-fill the live USD/ZAR rate; you can still edit it
   useEffect(() => {
@@ -65,43 +78,95 @@ export default function Home() {
     const small = await compress(f);
     setFiles(p => ({ ...p, [slot]: small }));
     setPreviews(p => ({ ...p, [slot]: URL.createObjectURL(small) }));
+    // a new file means the old reading is out of date
+    setCharts(p => { const { [slot]: _old, ...rest } = p; return rest; });
+  }
+  async function runChecks(c: Record<string, any>) {
+    try {
+      const clean = Object.fromEntries(
+        Object.entries(c).filter(([, v]: any) => v && !v.error && !v.loading)
+      );
+      const res = await fetch("/api/crosscheck", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ charts: clean }),
+      });
+      const d = await res.json();
+      setChecks(d.checks ?? []);
+    } catch { setChecks([]); }
   }
 
-  async function extract() {
-    setBusy("Reading charts..."); setError(""); setResult(null); setCharts({});
-    const entries = Object.entries(files);
-    const queue = [...entries];
+  async function readGroup(slots: string[]): Promise<Record<string, any>> {
+    const out: Record<string, any> = {};
+    try {
+      const fd = new FormData();
+      slots.forEach(s => fd.append(s, files[s]));
+      const res = await fetch("/api/extract", { method: "POST", body: fd });
+      const text = await res.text();
+      let json: any = null;
+      try { json = JSON.parse(text); } catch { }
+      for (const s of slots) {
+        out[s] = json?.[s] ?? {
+          error: res.status === 504 || /timed out|timeout/i.test(text)
+            ? "The request timed out."
+            : `Server error (${res.status}). ${text.slice(0, 120)}`,
+        };
+      }
+    } catch (e) {
+      for (const s of slots) out[s] = { error: String(e) };
+    }
+    return out;
+  }
+
+  async function runSlots(slots: string[]): Promise<Record<string, any>> {
+    // one request per instrument (all its timeframes together)
+    const groups: Record<string, string[]> = {};
+    slots.forEach(s => { (groups[s.split("_")[0]] ??= []).push(s); });
+    const queue = Object.values(groups);
+    const results: Record<string, any> = {};
     let done = 0;
 
     async function worker() {
       while (queue.length) {
-        const [slot, file] = queue.shift()!;
-        let out: any;
-        try {
-          const fd = new FormData();
-          fd.append(slot, file);
-          const res = await fetch("/api/extract", { method: "POST", body: fd });
-          const text = await res.text();
-          try {
-            out = JSON.parse(text)[slot] ?? { error: "No result returned." };
-          } catch {
-            out = {
-              error: /timed out|timeout/i.test(text) || res.status === 504
-                ? "Timed out: Google was slow. Click Read charts again."
-                : `Server error (${res.status}).`,
-            };
-          }
-        } catch (e) {
-          out = { error: String(e) };
-        }
-        setCharts(p => ({ ...p, [slot]: out }));
-        done++;
-        setBusy(`Reading charts... ${done} of ${entries.length}`);
+        const g = queue.shift()!;
+        setCharts(p => ({ ...p, ...Object.fromEntries(g.map(s => [s, { loading: true }])) }));
+        const out = await readGroup(g);
+        Object.assign(results, out);
+        setCharts(p => ({ ...p, ...out }));
+        done += g.length;
+        setBusy(`Reading charts... ${done} of ${slots.length}`);
       }
     }
 
-    await Promise.all([worker(), worker(), worker()]); // 3 at a time
+    await Promise.all([
+      worker(),
+      (async () => { await new Promise(r => setTimeout(r, 1500)); await worker(); })(),
+    ]);
+    return results;
+  }
+  // Reads only charts that are missing or failed. Failed ones are retried automatically.
+  async function extract(onlySlots?: string[]) {
+    const wanted = onlySlots ?? Object.keys(files).filter(s => !charts[s] || charts[s].error);
+    if (!wanted.length) return;
+
+    setError(""); setResult(null); setChecks([]);
+    setBusy(`Reading charts... 0 of ${wanted.length}`);
+
+    const all: Record<string, any> = {};
+    let todo = wanted;
+    for (let round = 0; round < 3 && todo.length; round++) {
+      if (round > 0) {
+        const wait = round === 1 ? 10 : 25;
+        setBusy(`Google is busy. Retrying ${todo.length} chart${todo.length > 1 ? "s" : ""} in ${wait} seconds...`);
+        await new Promise(r => setTimeout(r, wait * 1000));
+      }
+      const res = await runSlots(todo);
+      Object.assign(all, res);
+      todo = todo.filter(s => res[s]?.error && !/daily limit/i.test(res[s].error));
+    }
+
     setBusy("");
+    await runChecks({ ...charts, ...all });
   }
 
   function edit(slot: string, field: string, value: any) {
@@ -111,7 +176,7 @@ export default function Home() {
   async function analyze() {
     setBusy("Analysing..."); setError("");
     try {
-      const clean = Object.fromEntries(Object.entries(charts).filter(([, v]: any) => !v.error));
+      const clean = Object.fromEntries(Object.entries(charts).filter(([, v]: any) => !v.error && !v.loading));
       const res = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -127,6 +192,8 @@ export default function Home() {
   }
 
   const fileCount = Object.keys(files).length;
+  const pending = Object.keys(files).filter(s => !charts[s] || charts[s].error);
+  const failed = Object.keys(charts).filter(s => charts[s]?.error);
 
   return (
     <main className="mx-auto w-full max-w-5xl space-y-8 px-4 pb-[calc(2rem+env(safe-area-inset-bottom))] pt-6 sm:px-6 sm:pt-10">
@@ -175,9 +242,9 @@ export default function Home() {
           ))}
         </div>
 
-        <button onClick={extract} disabled={!fileCount || !!busy}
+        <button onClick={() => extract()} disabled={!pending.length || !!busy}
           className={`${btnPrimary} bg-neutral-800 dark:bg-neutral-700`}>
-          Read charts
+          {pending.length === 0 && fileCount > 0 ? "All charts read" : `Read charts${pending.length ? ` (${pending.length})` : ""}`}
         </button>
         <p className="text-xs opacity-60">Crop out your MT5 balance and positions before uploading.</p>
       </section>
@@ -186,6 +253,34 @@ export default function Home() {
       {Object.keys(charts).length > 0 && (
         <section className="space-y-3">
           <h2 className="text-lg font-semibold">2. Confirm what the AI read</h2>
+          {failed.length > 0 && !busy && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-500/10 px-4 py-3 text-sm text-amber-500">
+              <span>{failed.length} chart{failed.length > 1 ? "s" : ""} could not be read and will be left out of the analysis.</span>
+              <button onClick={() => extract(failed)}
+                className="min-h-11 rounded-lg border border-amber-500/50 px-4 font-medium">
+                Retry failed ({failed.length})
+              </button>
+            </div>
+          )}
+
+          {checks.length > 0 && (
+            <div className="space-y-2">
+              {checks.map((c: any, i: number) => (
+                <div key={i} className={`rounded-lg px-4 py-3 text-sm ${c.status === "ok" ? "bg-green-500/10 text-green-500"
+                  : c.status === "warn" ? "bg-amber-500/10 text-amber-500"
+                    : c.status === "bad" ? "bg-red-500/10 text-red-500"
+                      : "bg-neutral-500/10 opacity-80"}`}>
+                  <span className="font-semibold">{c.instrument} check: </span>{c.message}
+                </div>
+              ))}
+            </div>
+          )}
+          {(charts.US10Y_4H || charts.US10Y_1H || charts.US10Y_1D) && (
+            <button onClick={() => runChecks(charts)}
+              className="min-h-11 rounded-lg border border-neutral-500/40 px-4 text-sm font-medium">
+              Re-check yield against FRED
+            </button>
+          )}
 
           <div className="grid gap-3 lg:grid-cols-2">
             {Object.entries(charts).map(([slot, c]: any) => (
@@ -199,8 +294,20 @@ export default function Home() {
                   )}
                 </div>
 
-                {c.error ? (
-                  <p className="break-words text-sm text-red-500">{c.error}</p>
+                {c.loading ? (
+                  <p className="flex items-center gap-2 text-sm opacity-80"><Spinner /> Reading...</p>
+                ) : c.error ? (
+                  <div className="space-y-2">
+                    <p className="text-sm text-red-500">{friendly(c.error)}</p>
+                    <button onClick={() => extract([slot])} disabled={!!busy}
+                      className="min-h-11 rounded-lg border border-neutral-500/40 px-4 text-sm font-medium disabled:opacity-40">
+                      Retry this chart
+                    </button>
+                    <details className="text-xs opacity-60">
+                      <summary>Details</summary>
+                      <p className="mt-1 break-words">{c.error}</p>
+                    </details>
+                  </div>
                 ) : (
                   <div className="space-y-3">
                     {previews[slot] && (
@@ -224,16 +331,21 @@ export default function Home() {
                       </label>
                       <label>
                         <span className={lbl}>Supports</span>
-                        <input className={input} defaultValue={c.supports.join(", ")}
+                        <input className={input} defaultValue={(c.supports ?? []).join(", ")}
                           placeholder="e.g. 50800, 51200"
                           onBlur={e => edit(slot, "supports", nums(e.target.value))} />
                       </label>
                       <label>
                         <span className={lbl}>Resistances</span>
-                        <input className={input} defaultValue={c.resistances.join(", ")}
+                        <input className={input} defaultValue={(c.resistances ?? []).join(", ")}
                           placeholder="e.g. 52400, 53800"
                           onBlur={e => edit(slot, "resistances", nums(e.target.value))} />
                       </label>
+                      {((c.supports ?? []).length === 0 || (c.resistances ?? []).length === 0) && (
+                        <p className="text-xs text-amber-500">
+                          No {(c.supports ?? []).length === 0 ? "supports" : "resistances"} were read. Add your own levels, or the brief has nothing to work with on that side.
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -262,7 +374,7 @@ export default function Home() {
                   onChange={e => setAccount({ ...account, usdZar: +e.target.value })} />
               </label>
             </div>
-            <button onClick={analyze} disabled={!!busy} className={`${btnPrimary} bg-blue-600`}>
+            <button onClick={analyze} disabled={!!busy || Object.values(charts).some((c: any) => c.loading)} className={`${btnPrimary} bg-blue-600`}>
               Analyse
             </button>
           </div>
@@ -281,7 +393,7 @@ export default function Home() {
       )}
 
       {/* 4. BRIEF */}
-            {/* 4. BRIEF */}
+      {/* 4. BRIEF */}
       {result && (
         <section className="space-y-4">
           <h2 className="text-lg font-semibold">Brief</h2>

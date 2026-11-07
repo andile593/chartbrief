@@ -6,6 +6,7 @@ import { Brief } from "@/lib/schemas";
 import { sizeTrade } from "@/lib/risk";
 import { nowSAST } from "@/lib/tz";
 import { getCalendar, WINDOW_AFTER_H } from "@/lib/calendar";
+import { crossCheck } from "@/lib/crosscheck";
 
 const client = new MongoClient(process.env.MONGODB_URI!);
 export const maxDuration = 60;
@@ -32,6 +33,10 @@ export async function POST(req: NextRequest) {
       ? cal.events.map(e => `- [${e.impact.toUpperCase()}] ${e.name}, ${e.label} SAST (in ${e.hoursAway}h)`).join("\n")
       : `No major scheduled US releases or FOMC events in the next ${WINDOW_AFTER_H} hours.`;
     const calNote = cal.error ? `\nNOTE: calendar may be incomplete (${cal.error}). Say so in the summary.` : "";
+    const checks = await crossCheck(charts);
+    const checkText = checks.length
+      ? checks.map(c => `- [${c.status.toUpperCase()}] ${c.instrument}: ${c.message}`).join("\n")
+      : "No independent data checks were possible.";
 
     const system = `You are a macro/technical analyst. Return ONLY JSON matching this shape:
 {bias:{overall,summary,perInstrument},newsDrivers:[],setups:[{instrument,direction,zone:{low,high},trigger,entry,stop,targets:[],rationale}],noTradeReason?}
@@ -54,10 +59,12 @@ Allowed values (use EXACTLY these words):
 - Use ONLY the UPCOMING EVENTS list for scheduled releases. Never invent event dates or times.
 - If a HIGH impact event is less than 4 hours away, return "setups": [] and name the event in noTradeReason.
 - If a HIGH impact event is within 24 hours, mention it in newsDrivers and keep stops wider than the usual news spike.
-- Headlines include their age. If two headlines conflict, trust the newer one and say that the older one may be outdated.`;
+- Headlines include their age. If two headlines conflict, trust the newer one and say that the older one may be outdated.
+- DATA CHECKS compare chart readings with official data. If any check is BAD, treat that chart reading as unreliable, return "setups": [], and say which chart must be re-checked in noTradeReason.
+- If a check is WARN, mention it in newsDrivers.`;
 
     const raw = await callJSON(system, [{
-      text: `Time (SAST): ${nowSAST().toISO()}\nUPCOMING EVENTS (SAST):\n${calText}${calNote}\n\nCONFIRMED CHARTS:\n${JSON.stringify(charts)}\n\nHEADLINES:\n${headlines}`,
+      text: `Time (SAST): ${nowSAST().toISO()}\nUPCOMING EVENTS (SAST):\n${calText}${calNote}\n\nDATA CHECKS:\n${checkText}\n\nCONFIRMED CHARTS:\n${JSON.stringify(charts)}\n\nHEADLINES:\n${headlines}`,
     }]);
     const brief = Brief.parse(raw);
     // Only show a bias for instruments you actually uploaded charts for
@@ -97,6 +104,9 @@ Allowed values (use EXACTLY these words):
       const soon = cal.events.filter(e => e.impact === "high" && e.hoursAway >= -1 && e.hoursAway <= 24);
       for (const e of soon)
         warnings.push(`High-impact event: ${e.name} at ${e.label} SAST (in ${e.hoursAway}h). Spreads and price can jump.`);
+
+      for (const c of checks.filter(c => c.status === "bad" || c.status === "warn"))
+        warnings.push(`Data check (${c.instrument}): ${c.message}`);
 
       return {
         ...s,
