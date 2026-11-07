@@ -37,6 +37,50 @@ const biasStyle: Record<string, string> = {
   neutral: "bg-neutral-500/20 opacity-80",
 };
 
+// ---- file name -> slot detection ----
+const INSTR: [string, RegExp][] = [
+  ["US10Y", /us\s*10\s*y|10\s*y|us10|tnx|yield/i],
+  ["XAUUSD", /xau|gold/i],
+  ["US30", /us\s*30|dow|dji/i],
+  ["BRENT", /brent|ukoil|oil/i],
+  ["DXY", /dxy|dollar\s*index|usdx/i],
+];
+const TF_RE: [string, RegExp][] = [
+  ["1D", /(^|[^a-z0-9])(1d|d1|daily|1day)([^a-z0-9]|$)/i],
+  ["4H", /(^|[^a-z0-9])(4h|h4)([^a-z0-9]|$)/i],
+  ["1H", /(^|[^a-z0-9])(1h|h1)([^a-z0-9]|$)/i],
+];
+
+function parseName(name: string) {
+  const base = name.replace(/\.[a-z0-9]+$/i, "");
+  const instr = INSTR.find(([, re]) => re.test(base))?.[0] ?? "";
+  let tf = TF_RE.find(([, re]) => re.test(base))?.[0] ?? "";
+  if (!tf) {
+    // TradingView style: "TVC_DXY, 240_ab12c.png"
+    const m = base.match(/,\s*(240|60|1d|d)(?=[_\s.]|$)/i);
+    if (m) tf = m[1] === "240" ? "4H" : m[1] === "60" ? "1H" : "1D";
+  }
+  return { instr, tf };
+}
+
+// Compares what the model saw in the chart header with the slot the file was filed under
+function labelMismatch(slot: string, c: any): string | null {
+  if (!c || c.error || c.loading) return null;
+  const [inst, tf] = slot.split("_");
+  const sym = String(c.symbol ?? "");
+  const tfr = String(c.timeframe ?? "").toLowerCase().replace(/\s/g, "");
+  let tfRead: string | null = null;
+  if (/^(1d|d|d1|1day|daily)$/.test(tfr)) tfRead = "1D";
+  else if (/^(4h|h4|240|240m)$/.test(tfr)) tfRead = "4H";
+  else if (/^(1h|h1|60|60m)$/.test(tfr)) tfRead = "1H";
+
+  const msgs: string[] = [];
+  if (tfRead && tfRead !== tf) msgs.push(`the chart header looks like ${tfRead}, but it is filed as ${tf}`);
+  const found = sym ? INSTR.find(([, re]) => re.test(sym))?.[0] : undefined;
+  if (found && found !== inst) msgs.push(`the chart looks like ${found}, but it is filed as ${inst}`);
+  return msgs.length ? `Check the label: ${msgs.join("; ")}.` : null;
+}
+
 function friendly(msg: string) {
   if (/daily limit/i.test(msg))
     return "Today's free quota is used up. It resets at midnight Pacific (about 10:00 SAST).";
@@ -64,6 +108,8 @@ export default function Home() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [checks, setChecks] = useState<any[]>([]);
+  const [loose, setLoose] = useState<{ id: string; file: File; preview: string; instr: string; tf: string }[]>([]);
+  const [drag, setDrag] = useState(false);
 
   // Auto-fill the live USD/ZAR rate; you can still edit it
   useEffect(() => {
@@ -73,14 +119,47 @@ export default function Home() {
       .catch(() => { });
   }, []);
 
-  async function onPick(slot: string, f?: File) {
-    if (!f) return;
-    const small = await compress(f);
+  function placeFile(slot: string, small: File, preview: string) {
     setFiles(p => ({ ...p, [slot]: small }));
-    setPreviews(p => ({ ...p, [slot]: URL.createObjectURL(small) }));
+    setPreviews(p => ({ ...p, [slot]: preview }));
     // a new file means the old reading is out of date
     setCharts(p => { const { [slot]: _old, ...rest } = p; return rest; });
   }
+
+  async function onPick(slot: string, f?: File) {
+    if (!f) return;
+    const small = await compress(f);
+    placeFile(slot, small, URL.createObjectURL(small));
+  }
+
+  function removeSlot(slot: string) {
+    setFiles(p => { const { [slot]: _f, ...r } = p; return r; });
+    setPreviews(p => { const { [slot]: _p, ...r } = p; return r; });
+    setCharts(p => { const { [slot]: _c, ...r } = p; return r; });
+  }
+
+  async function addFiles(list: File[]) {
+    for (const f of list.filter(f => f.type.startsWith("image/"))) {
+      const { instr, tf } = parseName(f.name);
+      const small = await compress(f);
+      const preview = URL.createObjectURL(small);
+      if (instr && tf) placeFile(`${instr}_${tf}`, small, preview);
+      else setLoose(p => [...p, { id: Math.random().toString(36).slice(2), file: small, preview, instr, tf }]);
+    }
+  }
+
+  function setLooseField(id: string, field: "instr" | "tf", value: string) {
+    const item = loose.find(x => x.id === id);
+    if (!item) return;
+    const next = { ...item, [field]: value };
+    if (next.instr && next.tf) {
+      placeFile(`${next.instr}_${next.tf}`, next.file, next.preview);
+      setLoose(l => l.filter(x => x.id !== id));
+    } else {
+      setLoose(l => l.map(x => (x.id === id ? next : x)));
+    }
+  }
+
   async function runChecks(c: Record<string, any>) {
     try {
       const clean = Object.fromEntries(
@@ -214,6 +293,51 @@ export default function Home() {
           <span className="text-sm opacity-70">{fileCount} of 15 added</span>
         </div>
 
+        <label
+          onDragOver={e => { e.preventDefault(); setDrag(true); }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={e => { e.preventDefault(); setDrag(false); addFiles(Array.from(e.dataTransfer.files)); }}
+          className={`flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-4 py-6 text-center ${drag ? "border-blue-500 bg-blue-500/10" : "border-neutral-500/50 hover:bg-neutral-500/10"}`}>
+          <span className="font-semibold">Drop all your charts here, or tap to choose several</span>
+          <span className="text-xs opacity-70">
+            Files named like XAUUSD_4H.png sort themselves. Anything else, you pick the label.
+          </span>
+          <input type="file" accept="image/*" multiple hidden
+            onChange={e => {
+              const picked = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              addFiles(picked);
+            }} />
+        </label>
+
+        {loose.length > 0 && (
+          <div className={`${card} space-y-3`}>
+            <h3 className="font-semibold">Label these charts</h3>
+            <p className="text-xs opacity-70">I couldn't tell the instrument or timeframe from these file names.</p>
+            {loose.map(x => (
+              <div key={x.id} className="flex flex-wrap items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={x.preview} alt="" className="h-16 w-24 rounded border border-neutral-500/30 object-cover" />
+                <span className="min-w-0 flex-1 basis-32 truncate text-sm">{x.file.name}</span>
+                <select className={`${input} sm:w-36`} value={x.instr}
+                  onChange={e => setLooseField(x.id, "instr", e.target.value)}>
+                  <option value="">Instrument</option>
+                  {SLOTS.map(s => <option key={s} value={s}>{s}</option>)}
+                </select>
+                <select className={`${input} sm:w-28`} value={x.tf}
+                  onChange={e => setLooseField(x.id, "tf", e.target.value)}>
+                  <option value="">Timeframe</option>
+                  {TFS.map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+                <button type="button" onClick={() => setLoose(l => l.filter(y => y.id !== x.id))}
+                  className="min-h-11 rounded-lg border border-neutral-500/40 px-3 text-sm">
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className={`${card} space-y-3`}>
           {SLOTS.map(s => (
             <div key={s} className="grid gap-2 sm:grid-cols-[96px_1fr] sm:items-center">
@@ -223,15 +347,19 @@ export default function Home() {
                   const key = `${s}_${t}`;
                   const has = !!files[key];
                   return (
-                    <label
-                      key={key}
-                      className={`flex min-h-12 cursor-pointer flex-col items-center justify-center rounded-lg border px-1 py-2 text-center text-xs sm:text-sm ${has
+                    <label key={key}
+                      className={`relative flex min-h-12 cursor-pointer flex-col items-center justify-center rounded-lg border px-1 py-2 text-center text-xs sm:text-sm ${has
                         ? "border-green-500 bg-green-500/15 text-green-500"
-                        : "border-dashed border-neutral-500/50 hover:bg-neutral-500/10"
-                        }`}
-                    >
+                        : "border-dashed border-neutral-500/50 hover:bg-neutral-500/10"}`}>
                       <span className="font-semibold">{t}</span>
                       <span className="opacity-80">{has ? "✓ added" : "Choose"}</span>
+                      {has && (
+                        <button type="button" aria-label={`Remove ${key}`}
+                          onClick={e => { e.preventDefault(); e.stopPropagation(); removeSlot(key); }}
+                          className="absolute right-1 top-1 h-6 w-6 rounded-full text-base leading-none opacity-70 hover:opacity-100">
+                          ×
+                        </button>
+                      )}
                       <input type="file" accept="image/*" hidden
                         onChange={e => onPick(key, e.target.files?.[0])} />
                     </label>
@@ -293,6 +421,9 @@ export default function Home() {
                     </span>
                   )}
                 </div>
+                {labelMismatch(slot, c) && (
+                  <p className="mb-2 text-xs text-amber-500">{labelMismatch(slot, c)}</p>
+                )}
 
                 {c.loading ? (
                   <p className="flex items-center gap-2 text-sm opacity-80"><Spinner /> Reading...</p>
