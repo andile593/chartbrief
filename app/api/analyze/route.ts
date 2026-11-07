@@ -5,6 +5,7 @@ import { callJSON } from "@/lib/llm";
 import { Brief } from "@/lib/schemas";
 import { sizeTrade } from "@/lib/risk";
 import { nowSAST } from "@/lib/tz";
+import { getCalendar, WINDOW_AFTER_H } from "@/lib/calendar";
 
 const client = new MongoClient(process.env.MONGODB_URI!);
 export const maxDuration = 60;
@@ -20,7 +21,17 @@ export async function POST(req: NextRequest) {
       .sort({ score: -1 })
       .limit(15)
       .toArray();
-    const headlines = news.map(n => `- [${n.tags.join(",")}] ${n.title} (${n.source})`).join("\n");
+    const headlines = news
+      .map(n => {
+        const ageH = Math.round((Date.now() - new Date(n.published).getTime()) / 36e5);
+        return `- [${n.tags.join(",")}] ${n.title} (${n.source}, ${ageH}h ago)`;
+      })
+      .join("\n");
+    const cal = await getCalendar();
+    const calText = cal.events.length
+      ? cal.events.map(e => `- [${e.impact.toUpperCase()}] ${e.name}, ${e.label} SAST (in ${e.hoursAway}h)`).join("\n")
+      : `No major scheduled US releases or FOMC events in the next ${WINDOW_AFTER_H} hours.`;
+    const calNote = cal.error ? `\nNOTE: calendar may be incomplete (${cal.error}). Say so in the summary.` : "";
 
     const system = `You are a macro/technical analyst. Return ONLY JSON matching this shape:
 {bias:{overall,summary,perInstrument},newsDrivers:[],setups:[{instrument,direction,zone:{low,high},trigger,entry,stop,targets:[],rationale}],noTradeReason?}
@@ -39,10 +50,14 @@ Allowed values (use EXACTLY these words):
 - Only propose setups for instruments that have their own charts in CONFIRMED CHARTS (XAUUSD, US30 or BRENT). DXY and US10Y are context only, never trade setups.
 - All prices (zone, entry, stop, targets) must be plain JSON numbers with a dot for decimals, no commas or quotes: 4072.5, not "4,072.5".
 - If bias.overall is "mixed", or the instrument's own bias is "neutral", return "setups": [] and explain in noTradeReason. Only propose a setup when the higher-timeframe trend, the DXY and US10Y charts and the news all point the same way.
-- The entry must sit inside the zone, and the trigger must refer to a level that appears in the supports or resistances of CONFIRMED CHARTS.`;
+- The entry must sit inside the zone, and the trigger must refer to a level that appears in the supports or resistances of CONFIRMED CHARTS.
+- Use ONLY the UPCOMING EVENTS list for scheduled releases. Never invent event dates or times.
+- If a HIGH impact event is less than 4 hours away, return "setups": [] and name the event in noTradeReason.
+- If a HIGH impact event is within 24 hours, mention it in newsDrivers and keep stops wider than the usual news spike.
+- Headlines include their age. If two headlines conflict, trust the newer one and say that the older one may be outdated.`;
 
     const raw = await callJSON(system, [{
-      text: `Time (SAST): ${nowSAST().toISO()}\nCONFIRMED CHARTS:\n${JSON.stringify(charts)}\n\nHEADLINES:\n${headlines}`,
+      text: `Time (SAST): ${nowSAST().toISO()}\nUPCOMING EVENTS (SAST):\n${calText}${calNote}\n\nCONFIRMED CHARTS:\n${JSON.stringify(charts)}\n\nHEADLINES:\n${headlines}`,
     }]);
     const brief = Brief.parse(raw);
     // Only show a bias for instruments you actually uploaded charts for
@@ -79,6 +94,10 @@ Allowed values (use EXACTLY these words):
       if (brief.bias.overall === "mixed")
         warnings.push("Macro is mixed. Your rules say stand aside when signals conflict.");
 
+      const soon = cal.events.filter(e => e.impact === "high" && e.hoursAway >= -1 && e.hoursAway <= 24);
+      for (const e of soon)
+        warnings.push(`High-impact event: ${e.name} at ${e.label} SAST (in ${e.hoursAway}h). Spreads and price can jump.`);
+
       return {
         ...s,
         last,
@@ -88,9 +107,9 @@ Allowed values (use EXACTLY these words):
       };
     });
 
-    const entry = { createdAt: new Date(), charts, brief, sized, outcome: null };
+    const entry = { createdAt: new Date(), charts, brief, sized, calendar: cal.events, outcome: null };
     const { insertedId } = await db.collection("journal").insertOne(entry);
-    return NextResponse.json({ id: insertedId, brief, sized, disclaimer: "Not financial advice." });
+    return NextResponse.json({ id: insertedId, brief, sized, calendar: { ...cal, windowHours: WINDOW_AFTER_H }, disclaimer: "Not financial advice." });
   } catch (e: any) {
     console.error(e);
     return NextResponse.json(

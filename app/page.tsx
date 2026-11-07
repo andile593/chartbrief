@@ -281,6 +281,7 @@ export default function Home() {
       )}
 
       {/* 4. BRIEF */}
+            {/* 4. BRIEF */}
       {result && (
         <section className="space-y-4">
           <h2 className="text-lg font-semibold">Brief</h2>
@@ -304,11 +305,37 @@ export default function Home() {
             </ul>
           </div>
 
+          {result.calendar && (
+            <div className={`${card} space-y-2`}>
+              <h3 className="font-semibold">Upcoming US events (SAST)</h3>
+              {result.calendar.error && (
+                <p className="text-sm text-amber-500">{result.calendar.error}</p>
+              )}
+              {result.calendar.events.length === 0 ? (
+                <p className="text-sm opacity-70">Nothing major in the next {result.calendar.windowHours ?? 96} hours.</p>
+              ) : (
+                <ul className="space-y-1 text-sm">
+                  {result.calendar.events.map((e: any, i: number) => (
+                    <li key={i} className="flex flex-wrap items-center gap-2">
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${e.impact === "high" ? "bg-red-500/15 text-red-500" : "bg-amber-500/15 text-amber-500"}`}>
+                        {e.impact}
+                      </span>
+                      <span className="font-medium">{e.name}</span>
+                      <span className="opacity-70">{e.label} · in {e.hoursAway >= 48 ? `${Math.floor(e.hoursAway / 24)}d ${Math.round(e.hoursAway % 24)}h` : `${e.hoursAway}h`}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-xs opacity-60">Dates from FRED. Times are the usual release times, so confirm on a live calendar before trading a release.</p>
+            </div>
+          )}
+
           {result.brief.noTradeReason && (
             <p className="rounded-lg bg-amber-500/10 px-4 py-3 text-sm text-amber-500">
               No trade: {result.brief.noTradeReason}
             </p>
           )}
+
 
           <div className="grid gap-4 md:grid-cols-2">
             {result.sized.map((s: any, i: number) => (

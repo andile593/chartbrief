@@ -25,5 +25,15 @@
       "valuePerPointPerLot": 1000,
       "note": "Exness UKOILm: contract 1000 bbl. Verified."
     }
+  },
+  "fomc": {
+    "decisionDates": [
+      "2026-12-09"
+    ],
+    "minutesDates": [
+      "2026-12-30"
+    ],
+    "etTime": "14:00",
+    "note": "Update every January from federalreserve.gov/monetarypolicy/fomccalendars.htm"
   }
 }
