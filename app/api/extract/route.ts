@@ -17,7 +17,9 @@ swings: the swing highs and swing lows, OLDEST FIRST (left to right on the chart
 zones: shaded rectangles. kind is "FVG" for a box labelled FVG, otherwise "OB". Read low and high from the right-hand axis.
 Rules: read prices ONLY from the right-hand price axis. If a value is not legible, leave it out and set confidence to low. Never guess.
 All prices must be JSON numbers with a dot for decimals and NO thousands separators or quotes: 4072.59, not "4,072.59".
-Use empty arrays [] when nothing is visible. Never use null for arrays. Read each image independently.`;
+Use empty arrays [] when nothing is visible. Never use null for arrays. Read each image independently.
+  Dotted horizontal lines with an "x", "H", "L", "CHoCH" or "BOS" label are marked swings or breaks. Use their price as a swing.
+  On lower timeframes, a grey box is an "OB" and a green box is an "FVG". Read each box's top and bottom from the axis.`;
 
 
 export async function POST(req: NextRequest) {

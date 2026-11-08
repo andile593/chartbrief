@@ -148,9 +148,12 @@ const phaseLabel: Record<string, string> = {
   at_zone: "At the zone",
   resuming: "Trend resuming",
   no_setup: "No setup",
-  flipped: "Bias flipped",
+  flipped: "Direction changed",
   no_bias: "No bias yet",
 };
+
+const kindLabel = (k?: string) =>
+  k === "counter-trend" ? "Counter-trend" : k === "new-direction" ? "New direction" : "Trend continuation";
 
 function TopDown({ inst, charts, mode }: { inst: string; charts: Record<string, any>; mode: BreakMode }) {
   const pb = playbook(inst, charts, mode);
@@ -169,6 +172,12 @@ function TopDown({ inst, charts, mode }: { inst: string; charts: Record<string, 
         <p className="opacity-80">{pb.phaseText}</p>
       </div>
 
+      {pb.legs.length > 0 && (
+        <ul className="ml-5 list-disc space-y-0.5 text-xs opacity-80">
+          {pb.legs.map((l, i) => <li key={i}>{l}</li>)}
+        </ul>
+      )}
+
       {pb.candidates.map(c => (
         <div key={c.id} className="space-y-1 rounded-lg border border-neutral-500/40 p-3 text-sm">
           <div className="flex flex-wrap items-center gap-2">
@@ -176,11 +185,13 @@ function TopDown({ inst, charts, mode }: { inst: string; charts: Record<string, 
               {c.direction}
             </span>
             <span className="rounded-full bg-neutral-500/20 px-2.5 py-0.5 text-xs">
-              {c.kind === "counter-trend" ? "Counter-trend" : "Trend continuation"} · {c.confidence} confidence
+              {kindLabel(c.kind)} · {c.entryKind}
             </span>
           </div>
-          <p>Entry {c.entry} · Stop {c.stop} · Targets {c.targets.join(", ")} · R:R {c.rr}</p>
-          <p className="opacity-80">{c.trigger}</p>
+          <p>Entry {c.entry} ({c.atNow ? "at price now" : "pending"}) · Stop {c.stop} · Targets {c.targets.join(", ")} · R:R {c.rr}</p>
+          {c.kind === "counter-trend" && (
+            <p className="text-xs text-amber-500">Take profit at the zone's near edge. Do not hold into the zone.</p>
+          )}
         </div>
       ))}
 
@@ -201,11 +212,10 @@ function TopDown({ inst, charts, mode }: { inst: string; charts: Record<string, 
           ))}
         </ul>
       </details>
-      <p className="text-xs opacity-60">Levels come from your confirmed swings and zones. News and the calendar are added when you press Analyse.</p>
+      <p className="text-xs opacity-60">From your confirmed swings and zones. The economic drivers and calendar are added when you press Analyse.</p>
     </div>
   );
 }
-
 
 function friendly(msg: string) {
   if (/daily limit/i.test(msg))
@@ -229,7 +239,7 @@ export default function Home() {
   const [files, setFiles] = useState<Record<string, File>>({});
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [charts, setCharts] = useState<Record<string, any>>({});
-  const [account, setAccount] = useState({ balance: 500, lots: 0.01, usdZar: 16.5 });
+  const [account, setAccount] = useState({ balance: 500, lots: 0.01, usdZar: 16.5, maxRiskPct: 2 });
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -648,7 +658,7 @@ export default function Home() {
           {/* 3. ACCOUNT + ANALYSE */}
           <div className={`${card} space-y-3`}>
             <h3 className="font-semibold">3. Your trade size</h3>
-            <div className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 sm:grid-cols-4">
               <label>
                 <span className={lbl}>Balance (R)</span>
                 <input className={input} type="number" step="any" inputMode="decimal" value={account.balance}
@@ -663,6 +673,11 @@ export default function Home() {
                 <span className={lbl}>USD/ZAR rate</span>
                 <input className={input} type="number" step="0.01" inputMode="decimal" value={account.usdZar}
                   onChange={e => setAccount({ ...account, usdZar: +e.target.value })} />
+              </label>
+              <label>
+                <span className={lbl}>Max risk per trade (%)</span>
+                <input className={input} type="number" step="0.5" inputMode="decimal" value={account.maxRiskPct}
+                  onChange={e => setAccount({ ...account, maxRiskPct: +e.target.value })} />
               </label>
             </div>
             <button onClick={analyze} disabled={!!busy || Object.values(charts).some((c: any) => c.loading)} className={`${btnPrimary} bg-blue-600`}>
@@ -706,6 +721,37 @@ export default function Home() {
               {result.brief.newsDrivers.map((d: string, i: number) => <li key={i}>{d}</li>)}
             </ul>
           </div>
+
+          {result.brief.dayPlan?.length > 0 && (
+            <div className={`${card} space-y-2`}>
+              <h3 className="font-semibold">Today's plan</h3>
+              {result.brief.dayPlan.map((d: any, i: number) => (
+                <p key={i} className="text-sm"><span className="font-semibold">{d.instrument}:</span> <span className="opacity-80">{d.view}</span></p>
+              ))}
+            </div>
+          )}
+
+          {result.drivers && (
+            <div className={`${card} space-y-2`}>
+              <h3 className="font-semibold">Economic drivers</h3>
+              {result.drivers.rows.map((r: any) => (
+                <p key={r.id} className="text-sm">
+                  <span className={`mr-2 rounded-full px-2 py-0.5 text-xs font-semibold ${r.dir === "up" ? "bg-green-500/15 text-green-500" : r.dir === "down" ? "bg-red-500/15 text-red-500" : "bg-neutral-500/20"}`}>{r.dir}</span>
+                  <span className="font-medium">{r.name}:</span> <span className="opacity-80">{r.text}</span>
+                </p>
+              ))}
+              {Object.entries(result.drivers.tilt).map(([k, t]: any) => (
+                <p key={k} className="text-sm"><span className="font-semibold">{k}:</span> <span className="opacity-80">{t.text}</span></p>
+              ))}
+              {result.drivers.releases?.length > 0 && (
+                <ul className="ml-5 list-disc text-sm opacity-80">
+                  {result.drivers.releases.map((r: string, i: number) => <li key={i}>{r}</li>)}
+                </ul>
+              )}
+              {result.drivers.error && <p className="text-xs text-amber-500">Some data was unavailable: {result.drivers.error}</p>}
+              <p className="text-xs opacity-60">Actual vs previous only. Markets react to the surprise against consensus, which is not available here.</p>
+            </div>
+          )}
 
           {result.playbooks?.length > 0 && (
             <div className={`${card} space-y-2`}>
@@ -763,17 +809,23 @@ export default function Home() {
           <div className="grid gap-4 md:grid-cols-2">
             {result.sized.map((s: any, i: number) => (
               <div key={i} className={`${card} space-y-3`}>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-lg font-bold">{s.instrument}</span>
-                  <span className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${s.direction === "long" ? "bg-green-500/15 text-green-500" : "bg-red-500/15 text-red-500"}`}>
-                    {s.direction}
-                  </span>
-                  {s.kind && (
-                    <span className="rounded-full bg-neutral-500/20 px-2.5 py-1 text-xs">
-                      {s.kind === "counter-trend" ? "Counter-trend" : "Trend continuation"} · {s.confidence}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${s.direction === "long" ? "bg-green-500/15 text-green-500" : "bg-red-500/15 text-red-500"}`}>
+                      {s.direction}
                     </span>
-                  )}
-
+                    {s.kind && (
+                      <span className="rounded-full bg-neutral-500/20 px-2.5 py-1 text-xs">
+                        {kindLabel(s.kind)} · {s.confidence}
+                      </span>
+                    )}
+                    {s.entryKind && (
+                      <span className="rounded-full bg-neutral-500/20 px-2.5 py-1 text-xs">
+                        {s.entryKind} · {s.atNow ? "at price now" : "pending"}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 text-center">
