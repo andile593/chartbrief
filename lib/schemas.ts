@@ -41,29 +41,34 @@ export const ChartExtraction = z.object({
     v =>
       Array.isArray(v)
         ? v
-            .map((z: any) => ({ ...z, low: toNum(z?.low), high: toNum(z?.high) }))
-            .filter((z: any) => z.low !== null && z.high !== null)
+          .map((z: any) => ({ ...z, low: toNum(z?.low), high: toNum(z?.high) }))
+          .filter((z: any) => z.low !== null && z.high !== null)
         : [],
     z.array(z.object({ low: z.number(), high: z.number(), label: z.string().nullish() }))
   ),
   confidence: looseEnum(["high", "medium", "low"] as const, "low"),
   notes: z.string().nullish().transform(v => v ?? undefined),
-    swings: z.preprocess(
+  swings: z.preprocess(
     v => Array.isArray(v)
       ? v.map((x: any) => {
-          const t = String(x?.type ?? "").trim().toUpperCase();
-          return { type: t.startsWith("H") ? "H" : t.startsWith("L") ? "L" : "", price: toNum(x?.price) };
-        }).filter(x => x.type && x.price !== null)
+        const t = String(x?.type ?? "").trim().toUpperCase();
+        return {
+          type: ["H", "HH", "LH"].includes(t) ? "H"
+            : ["L", "LL", "HL"].includes(t) ? "L"
+              : t.startsWith("H") ? "H" : t.startsWith("L") ? "L" : "",
+          price: toNum(x?.price),
+        };
+      }).filter(x => x.type && x.price !== null)
       : [],
     z.array(z.object({ type: z.enum(["H", "L"]), price: z.number() }))
   ),
   zones: z.preprocess(
     v => Array.isArray(v)
       ? v.map((x: any) => ({
-          kind: /fvg|gap/i.test(String(x?.kind ?? x?.label ?? "")) ? "FVG" : "OB",
-          low: toNum(x?.low),
-          high: toNum(x?.high),
-        })).filter(x => x.low !== null && x.high !== null)
+        kind: /fvg|gap/i.test(String(x?.kind ?? x?.label ?? "")) ? "FVG" : "OB",
+        low: toNum(x?.low),
+        high: toNum(x?.high),
+      })).filter(x => x.low !== null && x.high !== null)
       : [],
     z.array(z.object({ kind: z.enum(["FVG", "OB"]), low: z.number(), high: z.number() }))
   ),
@@ -144,3 +149,11 @@ export const BriefV2 = z.object({
   noTradeReason: z.string().nullish().transform(v => v || undefined),
 });
 export type BriefV2 = z.infer<typeof BriefV2>;
+
+export const BriefV3 = z.object({
+  overall,
+  summary: text,
+  newsDrivers: z.array(z.string()).nullish().transform(v => v ?? []),
+  dayPlan: z.array(z.object({ instrument: z.string(), view: text })).nullish().transform(v => v ?? []),
+});
+export type BriefV3 = z.infer<typeof BriefV3>;

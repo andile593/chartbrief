@@ -5,8 +5,13 @@ type Dir = "up" | "down" | "flat";
 type Inst = "XAUUSD" | "US30" | "BRENT";
 const INSTS: Inst[] = ["XAUUSD", "US30", "BRENT"];
 
+// FRED data older than this many days is shown but does not vote.
+// FRED lags by a business day, and weekends add two more, so 5 is the shortest cutoff that works on a Monday.
+const MAX_AGE_DAYS = 5;
+
 export type DriverRow = {
-  id: string; name: string; text: string; dir: Dir; source: "data" | "chart"; votes: Record<Inst, number>;
+  id: string; name: string; text: string; dir: Dir; source: "data" | "chart";
+  stale?: boolean; votes: Record<Inst, number>;
 };
 export type Tilt = { score: number; label: "up" | "mixed" | "down"; text: string };
 export type Drivers = { rows: DriverRow[]; releases: string[]; tilt: Record<string, Tilt>; error?: string };
@@ -19,6 +24,8 @@ const EFFECT: Record<string, Record<Inst, number>> = {
   brent:     { XAUUSD: -1, US30: -1, BRENT: 1 },   // your rule: oil up = inflation fear = gold and stocks down
   us10y:     { XAUUSD: -1, US30: -1, BRENT: 0 },
 };
+
+const ZERO: Record<Inst, number> = { XAUUSD: 0, US30: 0, BRENT: 0 };
 
 async function obs(id: string, n: number): Promise<{ date: string; value: number }[]> {
   const key = process.env.FRED_API_KEY;
@@ -52,7 +59,13 @@ export async function getDrivers(charts: Record<string, any>, mode: BreakMode, e
       const shown = unit === "bp"
         ? `${o[0].value.toFixed(2)}%, ${chg >= 0 ? "+" : ""}${Math.round(chg)} bp over 5 sessions`
         : `${o[0].value.toFixed(2)}, ${chg >= 0 ? "+" : ""}${chg.toFixed(1)}% over 5 sessions`;
-      rows.push({ id: key, name, text: `${shown} (to ${o[0].date})`, dir, source: "data", votes: vote(key, dir) });
+      const ageDays = (Date.now() - new Date(o[0].date).getTime()) / 86400000;
+      const stale = ageDays > MAX_AGE_DAYS;
+      rows.push({
+        id: key, name, source: "data", dir, stale,
+        text: `${shown} (to ${o[0].date})${stale ? " - STALE, not counted" : ""}`,
+        votes: stale ? { ...ZERO } : vote(key, dir),
+      });
     } catch (e) { errors.push(String(e)); }
   };
 
@@ -85,25 +98,29 @@ export async function getDrivers(charts: Record<string, any>, mode: BreakMode, e
     releaseInfo(),
   ]);
 
-  // 3. your own DXY / US10Y / BRENT charts
+  // 3. your own DXY / US10Y / BRENT charts (always current)
   for (const [inst, key] of [["DXY", "dollar"], ["US10Y", "us10y"], ["BRENT", "brent"]] as const) {
     if (!Object.keys(charts).some(k => k.startsWith(`${inst}_`))) continue;
     const td = topDownFor(inst, charts, mode);
     if (!td.bias) continue;
     const dir: Dir = td.bias === "bullish" ? "up" : "down";
-    rows.push({ id: `${key}-chart`, name: `${inst} chart`, text: `${td.bias}, led by the ${td.primary}`, dir, source: "chart", votes: vote(key, dir) });
+    rows.push({
+      id: `${key}-chart`, name: `${inst} chart`, text: `${td.bias}, led by the ${td.primary}`,
+      dir, source: "chart", stale: false, votes: vote(key, dir),
+    });
   }
 
-  // 4. today's lean per instrument
+  // 4. today's lean per instrument (stale rows are shown but never counted)
   const highSoon = events.find(e => e.impact === "high" && e.hoursAway >= -1 && e.hoursAway <= 24);
+  const voting = rows.filter(r => !r.stale);
   const tilt: Record<string, Tilt> = {};
   for (const i of INSTS) {
-    const score = rows.reduce((a, r) => a + r.votes[i], 0);
+    const score = voting.reduce((a, r) => a + r.votes[i], 0);
     let label: Tilt["label"] = score >= 2 ? "up" : score <= -2 ? "down" : "mixed";
-    if (rows.length < 3) label = "mixed";
+    if (voting.length < 3) label = "mixed";
     tilt[i] = {
       score, label,
-      text: `${rows.length} drivers, net ${score >= 0 ? "+" : ""}${score}: ${label === "up" ? "leans up" : label === "down" ? "leans down" : "no clear lean"} today.${highSoon ? ` ${highSoon.name} is due ${highSoon.label} SAST and can flip it.` : ""}${rows.length < 3 ? " Too few drivers to call." : ""}`,
+      text: `${voting.length} current drivers (${rows.length - voting.length} stale, not counted), net ${score >= 0 ? "+" : ""}${score}: ${label === "up" ? "leans up" : label === "down" ? "leans down" : "no clear lean"} today.${highSoon ? ` ${highSoon.name} is due ${highSoon.label} SAST and can flip it.` : ""}${voting.length < 3 ? " Too few current drivers to call. Upload the DXY, US10Y and Brent charts." : ""}`,
     };
   }
   return { rows, releases, tilt, error: errors.length ? errors.join("; ") : undefined };

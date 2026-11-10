@@ -4,10 +4,10 @@ import Link from "next/link";
 
 const OUTCOMES = [
   { v: "pending", label: "Pending" },
-  { v: "no_trigger", label: "Never triggered" },
-  { v: "target_hit", label: "Target hit" },
-  { v: "stop_hit", label: "Stop hit" },
-  { v: "closed_manual", label: "Closed manually" },
+  { v: "no_trigger", label: "Never reached the level" },
+  { v: "target_hit", label: "Played out" },
+  { v: "stop_hit", label: "Failed" },
+  { v: "closed_manual", label: "Partly" },
 ];
 
 const outcomeStyle: Record<string, string> = {
@@ -21,6 +21,9 @@ const outcomeStyle: Record<string, string> = {
 const card = "rounded-xl border border-neutral-500/30 bg-neutral-500/5 p-4";
 const input =
   "w-full min-h-11 rounded-lg border border-neutral-500/40 bg-transparent px-3 py-2 text-base outline-none focus:border-blue-500";
+
+const callsOf = (i: any) => (i.views ?? []).filter((v: any) => v.action === "buy" || v.action === "sell");
+const hasCalls = (i: any) => callsOf(i).length > 0 || i.sized?.length > 0;
 
 export default function Journal() {
   const [items, setItems] = useState<any[]>([]);
@@ -63,7 +66,7 @@ export default function Journal() {
   }
 
   const stats = useMemo(() => {
-    const withSetups = items.filter(i => i.sized?.length > 0);
+    const withSetups = items.filter(i => hasCalls(i));
     const noTrade = items.length - withSetups.length;
     const wins = withSetups.filter(i => i.outcome === "target_hit").length;
     const losses = withSetups.filter(i => i.outcome === "stop_hit").length;
@@ -131,7 +134,7 @@ function Entry({ item, isOpen, toggle, onSave, onDelete }: any) {
   const when = new Date(item.createdAt).toLocaleString("en-ZA", {
     timeZone: "Africa/Johannesburg", dateStyle: "medium", timeStyle: "short",
   });
-  const hasSetups = item.sized?.length > 0;
+  const hasSetups = hasCalls(item);
   const current = item.outcome || "pending";
 
   return (
@@ -141,8 +144,10 @@ function Entry({ item, isOpen, toggle, onSave, onDelete }: any) {
           <div className="text-sm opacity-70">{when} SAST</div>
           <div className="truncate font-medium">
             {hasSetups
-              ? item.sized.map((s: any) => `${s.instrument} ${s.direction}`).join(" · ")
-              : "No trade"}
+              ? (callsOf(item).length
+                ? callsOf(item).map((v: any) => `${v.instrument}: look for ${v.action}s`).join(" · ")
+                : item.sized.map((s: any) => `${s.instrument} ${s.direction}`).join(" · "))
+              : "No clear call"}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -161,6 +166,12 @@ function Entry({ item, isOpen, toggle, onSave, onDelete }: any) {
           {item.brief?.noTradeReason && (
             <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-amber-500">No trade: {item.brief.noTradeReason}</p>
           )}
+          {callsOf(item).map((v: any, j: number) => (
+            <div key={j} className="rounded-lg bg-neutral-500/10 p-3">
+              <div className="font-semibold">{v.instrument}: look for {v.action}s ({v.confidence} confidence)</div>
+              <div className="opacity-80">{v.line}</div>
+            </div>
+          ))}
 
           {item.sized?.map((s: any, j: number) => (
             <div key={j} className="rounded-lg bg-neutral-500/10 p-3">
@@ -179,8 +190,7 @@ function Entry({ item, isOpen, toggle, onSave, onDelete }: any) {
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {OUTCOMES.map(o => (
                   <button key={o.v} onClick={() => { setOutcome(o.v); setSaved(false); }}
-                    className={`min-h-11 rounded-lg border px-2 text-xs font-medium sm:text-sm ${
-                      outcome === o.v ? "border-blue-500 bg-blue-500/15" : "border-neutral-500/40"}`}>
+                    className={`min-h-11 rounded-lg border px-2 text-xs font-medium sm:text-sm ${outcome === o.v ? "border-blue-500 bg-blue-500/15" : "border-neutral-500/40"}`}>
                     {o.label}
                   </button>
                 ))}
