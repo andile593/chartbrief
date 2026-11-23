@@ -8,6 +8,7 @@ import { getCalendar, WINDOW_AFTER_H } from "@/lib/calendar";
 import { crossCheck } from "@/lib/crosscheck";
 import { viewFor, verdictLine, BreakMode } from "@/lib/structure";
 import { getDrivers } from "@/lib/drivers";
+import { planFor } from "@/lib/plan";
 
 const client = new MongoClient(process.env.MONGODB_URI!);
 export const maxDuration = 60;
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest) {
     drivers.tilt = Object.fromEntries(Object.entries(drivers.tilt).filter(([k]) => has(k)));
     const driverText = drivers.rows.length
       ? drivers.rows.map(r => `- ${r.name}: ${r.text} -> ${r.dir}`).join("\n") +
-        "\nLEAN TODAY:\n" + Object.entries(drivers.tilt).map(([k, t]) => `- ${k}: ${t.text}`).join("\n")
+      "\nLEAN TODAY:\n" + Object.entries(drivers.tilt).map(([k, t]) => `- ${k}: ${t.text}`).join("\n")
       : "No driver data available.";
     const releaseText = drivers.releases.length ? drivers.releases.map(r => `- ${r}`).join("\n") : "No release data available.";
 
@@ -55,7 +56,7 @@ export async function POST(req: NextRequest) {
       const t = drivers.tilt[i]?.label;
       v.macro = !t ? "unknown"
         : (t === "mixed" || v.action === "wait") ? "mixed"
-        : (v.action === "buy") === (t === "up") ? "supports" : "against";
+          : (v.action === "buy") === (t === "up") ? "supports" : "against";
       for (const e of cal.events.filter(e => e.impact === "high" && e.hoursAway >= -1 && e.hoursAway <= 24))
         v.cautions.push(`${e.name} is due ${e.label} SAST (in ${e.hoursAway}h). Spreads and price can jump.${e.hoursAway < 4 ? " Stand aside until it is out." : ""}`);
       for (const k of checks.filter(k => k.status === "bad" || k.status === "warn"))
@@ -63,6 +64,19 @@ export async function POST(req: NextRequest) {
       if (v.macro === "against") v.cautions.push("Today's economic drivers lean against this direction.");
       v.line = verdictLine(v);
       return v;
+    });
+
+    const plans = ["XAUUSD", "US30", "BRENT"].filter(has).map(i => {
+      const p = planFor(i, charts, mode);
+      if (p.main) {
+        const t = drivers.tilt[i]?.label;
+        p.macro = !t ? "unknown" : t === "mixed" ? "mixed"
+          : (p.main.direction === "buy") === (t === "up") ? "supports" : "against";
+        if (p.macro === "against") p.cautions.push("Today's economic drivers lean against this direction.");
+        for (const e of cal.events.filter(e => e.impact === "high" && e.hoursAway >= -1 && e.hoursAway <= 24))
+          p.cautions.push(`${e.name} is due ${e.label} SAST (in ${e.hoursAway}h). Spreads and price can jump.`);
+      }
+      return p;
     });
 
     const ctx = ["DXY", "US10Y"].filter(has).map(i => {
@@ -117,11 +131,11 @@ HEADLINES:\n${headlines}`,
       }));
 
     const entry = {
-      createdAt: new Date(), mode, charts, views, brief, drivers, calendar: cal.events, sized: [], outcome: null,
+      createdAt: new Date(), mode, charts, views, plans, brief, drivers, calendar: cal.events, sized: [], outcome: null,
     };
     const { insertedId } = await db.collection("journal").insertOne(entry);
     return NextResponse.json({
-      id: insertedId, views, brief, drivers, aiNote,
+      id: insertedId, views, plans, brief, drivers, aiNote,
       calendar: { ...cal, windowHours: WINDOW_AFTER_H },
       disclaimer: "Not financial advice.",
     });
