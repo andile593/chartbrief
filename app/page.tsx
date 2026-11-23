@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { analyseStructure, viewFor, parseSwings, swingsToText, Labeled, BreakMode, View } from "@/lib/structure";
 
-const TFS = ["1D", "4H", "1H", "30M", "15M"];
+const TFS = ["1D", "4H", "1H"];
 const SLOTS = ["XAUUSD", "US30", "BRENT", "DXY", "US10Y"];
 const TRADE = ["XAUUSD", "US30", "BRENT"];
 
@@ -47,8 +47,6 @@ const TF_RE: [string, RegExp][] = [
   ["1D", /(^|[^a-z0-9])(1d|d1|daily|1day)([^a-z0-9]|$)/i],
   ["4H", /(^|[^a-z0-9])(4h|h4)([^a-z0-9]|$)/i],
   ["1H", /(^|[^a-z0-9])(1h|h1)([^a-z0-9]|$)/i],
-  ["30M", /(^|[^a-z0-9])(30m|m30)([^a-z0-9]|$)/i],
-  ["15M", /(^|[^a-z0-9])(15m|m15)([^a-z0-9]|$)/i],
 ];
 
 function parseName(name: string) {
@@ -137,39 +135,6 @@ function LevelChips({ levels }: { levels: { price: number; tfs: string[] }[] }) 
           {l.price} <span className="opacity-60">{l.tfs.join("/")}</span>
         </span>
       ))}
-    </div>
-  );
-}
-
-function PlanCard({ p }: { p: any }) {
-  const m = p.main;
-  const buy = m?.direction === "buy";
-  const cell = "rounded-lg border border-current/10 px-3 py-2";
-  return (
-    <div className={`${card} space-y-3`}>
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="font-semibold">{p.instrument}</h3>
-        {m ? (
-          <span className={`rounded-full px-3 py-1 text-sm font-bold ${buy ? "bg-emerald-500/15 text-emerald-500" : "bg-red-500/15 text-red-500"}`}>
-            {m.direction.toUpperCase()} · {m.kind}{p.strength ? ` · ${p.strength}` : ""}
-          </span>
-        ) : <span className="rounded-full bg-neutral-500/15 px-3 py-1 text-sm font-bold opacity-70">NO TRADE</span>}
-      </div>
-      {m ? (
-        <>
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className={cell}><div className="text-xs opacity-60">Entry ({m.tf})</div><div className="font-mono font-semibold">{m.entry}</div></div>
-            <div className={cell}><div className="text-xs opacity-60">Stop loss</div><div className="font-mono font-semibold">{m.stop}</div></div>
-            <div className={cell}><div className="text-xs opacity-60">Target</div><div className="font-mono font-semibold">{m.target}</div></div>
-          </div>
-          <p className="text-sm">1 : {m.rr} · {m.targetNote}. {m.wait}</p>
-          <ul className="ml-5 list-disc space-y-1 text-sm opacity-80">{p.reasons.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>
-          {p.others.length > 0 && (
-            <p className="text-xs opacity-70">Also on {p.others.map((o: any) => `${o.tf} (entry ${o.entry}, stop ${o.stop})`).join(", ")}.</p>
-          )}
-        </>
-      ) : <p className="text-sm opacity-80">{p.summary}</p>}
-      {p.cautions.map((c: string, i: number) => <p key={i} className="text-xs text-amber-500">{c}</p>)}
     </div>
   );
 }
@@ -419,7 +384,7 @@ export default function Home() {
       <section className="space-y-3">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-lg font-semibold">1. Upload your 1D, 4H and 1H charts</h2>
-          <span className="text-sm opacity-70">{fileCount} of {SLOTS.length * TFS.length} added</span>
+          <span className="text-sm opacity-70">{fileCount} of 15 added</span>
         </div>
 
         <label
@@ -656,11 +621,6 @@ export default function Home() {
       {result && (
         <section className="space-y-4">
           <h2 className="text-lg font-semibold">What to look for now</h2>
-          {result.plans?.length > 0 && (
-            <div className="grid gap-4 md:grid-cols-2">
-              {result.plans.map((p: any) => <PlanCard key={p.instrument} p={p} />)}
-            </div>
-          )}
 
           <div className="grid gap-4 md:grid-cols-2">
             {result.views.map((v: View) => <ViewCard key={v.instrument} v={v} />)}
