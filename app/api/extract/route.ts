@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuth } from "@/lib/auth";
 import { callJSON, Part, VISION_MODELS } from "@/lib/llm";
 import { ChartExtraction } from "@/lib/schemas";
 
@@ -19,6 +20,9 @@ All prices must be JSON numbers with a dot for decimals and NO thousands separat
 Use empty arrays [] when nothing is visible. Never use null for arrays. Read each image independently.`;
 
 export async function POST(req: NextRequest) {
+  const denied = requireAuth(req);
+  if (denied) return denied;
+
   const form = await req.formData();
   const entries = [...form.entries()].filter((e): e is [string, File] => e[1] instanceof File);
   const results: Record<string, unknown> = {};
