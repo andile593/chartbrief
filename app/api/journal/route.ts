@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { MongoClient, ObjectId } from "mongodb";
+import { requireAuth } from "@/lib/auth";
 
 const client = new MongoClient(process.env.MONGODB_URI!);
 
 const OUTCOMES = ["pending", "no_trigger", "target_hit", "stop_hit", "closed_manual"];
 
 // List the latest 100 saved calls
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = requireAuth(req);
+  if (denied) return denied;
+
   try {
     await client.connect();
     const items = await client
@@ -24,6 +28,9 @@ export async function GET() {
 
 // Record what actually happened
 export async function PATCH(req: NextRequest) {
+  const denied = requireAuth(req);
+  if (denied) return denied;
+
   try {
     const { id, outcome, resultZAR, note } = await req.json();
     if (!ObjectId.isValid(id)) return NextResponse.json({ error: "Bad id" }, { status: 400 });
@@ -48,6 +55,9 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  const denied = requireAuth(req);
+  if (denied) return denied;
+
   try {
     const { id } = await req.json();
     if (!ObjectId.isValid(id)) return NextResponse.json({ error: "Bad id" }, { status: 400 });

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuth } from "@/lib/auth";
 import { MongoClient } from "mongodb";
 import rules from "@/lib/rules.json";
 import { callJSON } from "@/lib/llm";
@@ -13,6 +14,9 @@ const client = new MongoClient(process.env.MONGODB_URI!);
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
+  const denied = requireAuth(req);
+  if (denied) return denied;
+  
   try {
     const { charts, mode: rawMode } = await req.json();
     const mode: BreakMode = rawMode === "wick" ? "wick" : "close";

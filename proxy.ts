@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 
+const PUBLIC_PATHS = ["/demo"];
+
+function isPublic(pathname: string) {
+  return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"));
+}
+
 export function proxy(req: NextRequest) {
+  if (isPublic(req.nextUrl.pathname)) return NextResponse.next();
+
   const user = process.env.APP_USER;
   const pass = process.env.APP_PASSWORD;
 
